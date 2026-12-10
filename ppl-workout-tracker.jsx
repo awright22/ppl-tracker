@@ -2930,31 +2930,27 @@ function HomeScreen({ config, saveConfig, index, mode, setMode, onStart, startin
         })()}
 
         <div className="rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
-          <div className="flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-sm font-semibold text-zinc-100">Log event</div>
-              <div className="text-xs text-zinc-500">Counts for the QL check, not the split</div>
-            </div>
-            <div className="flex shrink-0 flex-wrap justify-end gap-2">
-              <button
-                onClick={() => onLogEvent("golf")}
-                className={`h-11 rounded-xl bg-zinc-800 px-4 text-sm font-semibold text-zinc-200 active:bg-zinc-700 ${TRANS}`}
-              >
-                ⛳ Golf
-              </button>
-              <button
-                onClick={() => onLogEvent("bowling")}
-                className={`h-11 rounded-xl bg-zinc-800 px-4 text-sm font-semibold text-zinc-200 active:bg-zinc-700 ${TRANS}`}
-              >
-                🎳 Bowling
-              </button>
-              <button
-                onClick={() => onLogEvent("softball")}
-                className={`h-11 rounded-xl bg-zinc-800 px-4 text-sm font-semibold text-zinc-200 active:bg-zinc-700 ${TRANS}`}
-              >
-                🥎 Softball
-              </button>
-            </div>
+          <div className="text-sm font-semibold text-zinc-100">Log event</div>
+          <div className="text-xs text-zinc-500">Counts for the QL check, not the split</div>
+          <div className="mt-3 flex gap-2">
+            <button
+              onClick={() => onLogEvent("golf")}
+              className={`h-11 flex-1 whitespace-nowrap rounded-xl bg-zinc-800 px-1 text-sm font-semibold text-zinc-200 active:bg-zinc-700 ${TRANS}`}
+            >
+              ⛳ Golf
+            </button>
+            <button
+              onClick={() => onLogEvent("bowling")}
+              className={`h-11 flex-1 whitespace-nowrap rounded-xl bg-zinc-800 px-1 text-sm font-semibold text-zinc-200 active:bg-zinc-700 ${TRANS}`}
+            >
+              🎳 Bowling
+            </button>
+            <button
+              onClick={() => onLogEvent("softball")}
+              className={`h-11 flex-1 whitespace-nowrap rounded-xl bg-zinc-800 px-1 text-sm font-semibold text-zinc-200 active:bg-zinc-700 ${TRANS}`}
+            >
+              🥎 Softball
+            </button>
           </div>
         </div>
       </div>
