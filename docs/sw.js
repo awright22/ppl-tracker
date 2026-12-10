@@ -1,6 +1,6 @@
-// PPL Tracker service worker — app shell cache (build 566e41a703)
-const CACHE = "ppl-566e41a703";
-const ASSETS = ["./", "./index.html", "./app-566e41a703.js", "./tw-a60c785630.js", "./manifest.webmanifest", "./icon-180.png", "./icon-192.png", "./icon-512.png"];
+// PPL Tracker service worker — app shell cache (build 1020b310c0)
+const CACHE = "ppl-1020b310c0";
+const ASSETS = ["./", "./index.html", "./app-1020b310c0.js", "./tw-a60c785630.js", "./manifest.webmanifest", "./icon-180.png", "./icon-192.png", "./icon-512.png"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
 });

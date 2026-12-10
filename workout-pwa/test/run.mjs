@@ -1561,7 +1561,6 @@ section("makeup: plan and warm-ups");
 {
   const cfg = T.SEED_CONFIG;
   const m = cfg.mobility;
-  const rows = (...ids) => ids.map((exerciseId) => ({ exerciseId }));
   const ids = (list) => list.map((e) => e.id);
   test("core choices: active rung + day extras", () => {
     assert.deepEqual(ids(T.makeupCoreChoices(cfg.core)), ["cchair-bent", "suitcase-carry"]);
@@ -1575,22 +1574,81 @@ section("makeup: plan and warm-ups");
     assert.deepEqual(ids(p.core), ["cchair-bent"]);
     assert.deepEqual(T.makeupPlan(cfg, ["curl-db"]).core, []);
   });
-  test("warm-up: general reset + the picked lifts' days, no duplicate names", () => {
-    const days = T.makeupHomeDays(cfg, rows("slcurl", "curl-db"));
-    assert.deepEqual(days, ["pull", "legs"]);
-    const wu = T.warmupItemsFor(m, "makeup", "gym", days);
-    assert.deepEqual(ids(wu.general), ids(m.general));
-    const names = [...wu.general, ...wu.day].map((it) => it.name.toLowerCase());
-    assert.equal(new Set(names).size, names.length);
-    assert.ok(names.includes("jump rope") && names.includes("dead bugs") && !names.includes("push-ups"));
+  // Draft-shaped rows, straight from the seed config.
+  const all = [...Object.values(cfg.days).flat(), ...cfg.core];
+  const pick = (...want) => want.map((id) => {
+    const e = all.find((x) => x.id === id);
+    return { exerciseId: id, name: e.name, warmupRamp: !!e.warmupRamp, unilateral: !!e.unilateral, coreSlot: cfg.core.includes(e), skipped: false };
   });
-  test("core-only makeup: general reset only", () => {
-    const days = T.makeupHomeDays(cfg, rows("cchair-bent"));
-    assert.deepEqual(days, []);
-    assert.deepEqual(T.warmupItemsFor(m, "makeup", "gym", days).day, []);
+  const drills = (...want) => ids(T.makeupWarmup(cfg, pick(...want)));
+  test("warm-up: only what the picked lifts need, not their whole days", () => {
+    assert.deepEqual(drills("slcurl", "curl-db"), ["wu-l-slbridge"]);
+    assert.deepEqual(drills("pushdown-rope", "facepull", "curl-db", "slcurl"), ["wu-l-quadrot", "wu-l-slbridge", "wu-p-extrot"]);
+    assert.deepEqual(drills("bench-db"), ["wu-p-pec", "wu-p-tspine", "wu-p-extrot", "wu-p-pushup"]);
+    assert.deepEqual(drills("pulldown"), ["wu-l-lats", "wu-l-scapdown", "wu-l-sapd"]);
+    assert.deepEqual(drills("calf-sl-standing"), ["wu-g-jumprope"]);
+    assert.deepEqual(drills("cchair-bent"), ["wu-l-deadbug"]);
+    assert.deepEqual(drills("suitcase-carry"), ["wu-l-sideplank"]);
+    assert.deepEqual(drills("pushdown-rope", "curl-db"), []);
+    assert.deepEqual(drills(), []);
+  });
+  test("warm-up: leg and arm lifts with shared words aren't confused", () => {
+    const named = (name) => ids(T.makeupWarmup(cfg, [{ exerciseId: "x", name }]));
+    assert.ok(named("Leg Press (bilateral)").includes("wu-g-bandwalk") && !named("Leg Press (bilateral)").includes("wu-p-pec"));
+    assert.deepEqual(named("Hammer Curl"), []);
+    assert.deepEqual(named("Seated Leg Curl"), ["wu-l-slbridge"]);
+    assert.ok(named("45° Back Extension").includes("wu-l-deadbug"));
+    assert.ok(named("Overhead Press").includes("wu-p-needle"));
+    assert.deepEqual(named("Overhead Tricep Extension"), []);
+  });
+  test("warm-up: every lift and core exercise in the plan is recognised", () => {
+    const noDay = { ...cfg, days: {}, core: [] }; // no home day, so no whole-day fallback to hide behind
+    for (const e of all) {
+      const got = T.makeupWarmup(noDay, [{ exerciseId: e.id, name: e.name }]);
+      assert.ok(got.length > 0 || ["pushdown-rope", "curl-db"].includes(e.id), e.name);
+    }
+  });
+  test("warm-up: shared drill listed once, naming each lift it's for; one mid-back rotation", () => {
+    const got = T.makeupWarmup(cfg, pick("ohp-db", "facepull", "lat-raise"));
+    assert.deepEqual(ids(got), ["wu-p-tspine", "wu-p-needle", "wu-p-extrot"]);
+    assert.deepEqual(got[1].forLifts, ["Seated DB Shoulder Press", "Face Pulls"]);
+    assert.deepEqual(got[2].forLifts, ["Seated DB Shoulder Press", "Face Pulls", "Lateral Raises"]);
+  });
+  test("warm-up: held/skipped lifts don't count; a drill already ticked stays", () => {
+    const rows2 = pick("rdl", "slcurl");
+    rows2[0].skipped = true;
+    assert.deepEqual(ids(T.makeupWarmup(cfg, rows2)), ["wu-l-slbridge"]);
+    assert.deepEqual(ids(T.makeupWarmup(cfg, rows2, { "wu-l-deadbug": true, "wu-g-jumprope": false })), ["wu-l-deadbug", "wu-l-slbridge"]);
+  });
+  test("warm-up: an unrecognised exercise brings its whole day, without duplicates", () => {
+    const c = clone(cfg);
+    c.days.legs.push({ id: "custom-1", name: "Mystery Machine" });
+    const got = T.makeupWarmup(c, [...pick("slcurl"), { exerciseId: "custom-1", name: "Mystery Machine" }]);
+    const names = got.map((it) => it.name);
+    assert.equal(new Set(names).size, names.length);
+    assert.ok(["Jump Rope", "Foam Roll R TFL", "Lateral Band Walk"].every((n) => names.includes(n)));
+    assert.deepEqual(got.find((it) => /Glute Bridge/.test(it.name)).forLifts, ["Single-Leg Curl", "Mystery Machine"]);
+  });
+  test("warm-up: daily reset first and whole, then the generated drills", () => {
+    const wu = T.warmupItemsFor(m, "makeup", "gym", T.makeupWarmup(cfg, pick("slcurl")));
+    assert.deepEqual(ids(wu.general), ids(m.general));
+    assert.deepEqual(ids(wu.day), ["wu-l-slbridge"]);
+    assert.deepEqual(T.warmupItemsFor(m, "makeup", "gym").day, []);
+  });
+  test("coldLifts: light set for a lift nothing has warmed up; ramp for a big one", () => {
+    assert.deepEqual(T.coldLifts(pick("pushdown-rope", "curl-db", "slcurl")), { "pushdown-rope": "light", "curl-db": "light", slcurl: "light" });
+    assert.deepEqual(T.coldLifts(pick("incline-db", "pushdown-rope")), { "incline-db": "ramp" });
+    assert.deepEqual(T.coldLifts(pick("legpress", "stepup-db")), { legpress: "ramp" });
+    assert.deepEqual(T.coldLifts(pick("stepup-db")), { "stepup-db": "light" }); // one leg at a time: one easy set
+  });
+  test("coldLifts: own ramp, skipped and core rows left alone; a skipped lift warms nothing", () => {
+    assert.deepEqual(T.coldLifts(pick("bench-db", "lat-raise", "cchair-bent")), {});
+    const r = pick("bench-db", "pushdown-rope");
+    r[0].skipped = true;
+    assert.deepEqual(T.coldLifts(r), { "pushdown-rope": "light" });
   });
   test("regular days' warm-ups are unchanged by the new argument", () => {
-    assert.deepEqual(T.warmupItemsFor(m, "push", "gym", ["legs"]), T.warmupItemsFor(m, "push", "gym"));
+    assert.deepEqual(T.warmupItemsFor(m, "push", "gym", m.legs), T.warmupItemsFor(m, "push", "gym"));
     assert.ok(T.warmupItemsFor(m, "upper", "gym").day.some((it) => it.id === "wu-l-lats"));
   });
 }
