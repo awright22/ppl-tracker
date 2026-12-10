@@ -366,17 +366,17 @@ function renderStrip() {
   if (!stripEl) return;
   if (updateReady) {
     stripEl.textContent = `⬆︎ Update ready (build ${String(updateReady.hash).slice(0, 7)}) — tap to install`;
-    stripEl.className = "w-full text-center text-xs py-1 border-b cursor-pointer select-none bg-zinc-950 text-lime-300 border-zinc-800";
+    stripEl.className = "w-full text-center text-xs py-1 border-b cursor-pointer select-none bg-black text-lime-300 border-zinc-800";
     return;
   }
   stripEl.textContent = stripLabel();
   stripEl.className =
     "w-full text-center text-xs py-1 border-b cursor-pointer select-none " +
     (lastError && (!cfg || queue.length === 0)
-      ? "bg-zinc-950 text-red-400 border-red-900"
+      ? "bg-black text-red-400 border-red-900"
       : queue.length > 0
-        ? "bg-zinc-950 text-amber-300 border-zinc-800"
-        : "bg-zinc-950 text-zinc-500 border-zinc-800");
+        ? "bg-black text-amber-300 border-zinc-800"
+        : "bg-black text-zinc-500 border-zinc-800");
 }
 
 function el(tag, className, text) {
@@ -513,7 +513,13 @@ export async function startShell(mountApp) {
 
   stripEl = el("div", "", "");
   // If iOS lets content bleed under the status bar, the strip absorbs that zone.
-  stripEl.style.paddingTop = "env(safe-area-inset-top)";
+  stripEl.style.paddingTop = "calc(env(safe-area-inset-top) + 0.25rem)";
+  // iOS 26 blurs the top of home-screen apps unless a solid, full-width bar is
+  // pinned to the edge. Keep it sticky, opaque and over 10px tall. The app's
+  // own sticky header sits below it, at --strip-h.
+  Object.assign(stripEl.style, { position: "sticky", top: "0", zIndex: "40" });
+  const measure = () => document.documentElement.style.setProperty("--strip-h", `${stripEl.offsetHeight}px`);
+  if (typeof ResizeObserver !== "undefined") new ResizeObserver(measure).observe(stripEl);
   const root = document.getElementById("root");
   root.parentNode.insertBefore(stripEl, root);
   buildPanel();

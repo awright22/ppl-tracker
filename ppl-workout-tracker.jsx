@@ -2562,7 +2562,7 @@ export default function App() {
     <div className="min-h-screen bg-black text-zinc-100">
       <style>{css}</style>
       {/* Covers the iOS status-bar zone so content never scrolls under the clock. */}
-      <div className="fixed inset-x-0 top-0 z-40 pointer-events-none" style={{ height: "env(safe-area-inset-top)", background: activeTheme.pageGlass }} />
+      <div className="fixed inset-x-0 top-0 z-40 pointer-events-none" style={{ height: "env(safe-area-inset-top)", background: activeTheme.page }} />
       <div className="mx-auto max-w-md px-4 pb-32 pt-4">
         {tab === "workout" && (
           draft ? (
@@ -3213,7 +3213,7 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
 
   return (
     <div className="flex flex-col gap-3">
-      <header className="sticky z-20 -mx-4 border-b border-zinc-800 bg-black/90 px-4 py-3 backdrop-blur" style={{ top: "env(safe-area-inset-top)" }}>
+      <header className="sticky z-20 -mx-4 border-b border-zinc-800 bg-black/90 px-4 py-3 backdrop-blur" style={{ top: "var(--strip-h, env(safe-area-inset-top))" }}>
         <div className="flex items-center justify-between">
           <div>
             <div className="text-lg font-bold">
@@ -3689,7 +3689,7 @@ function ExerciseCard({ ex, idx, count, mode, open, cold, restCount, onOpen, onA
   const chipBase = "inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-bold";
 
   return (
-    <section id={`ex-${ex.exerciseId}`} className="p-4" style={{ scrollMarginTop: "6rem", scrollMarginBottom: `${6 + 4 * Math.max(1, restCount)}rem` }}>
+    <section id={`ex-${ex.exerciseId}`} className="p-4" style={{ scrollMarginTop: "7rem", scrollMarginBottom: `${6 + 4 * Math.max(1, restCount)}rem` }}>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <h2 className="text-lg font-bold leading-tight text-zinc-100">{ex.name}</h2>
