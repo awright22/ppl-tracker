@@ -274,14 +274,14 @@ const LOAD_TYPES = ["db-pair", "db-single", "stack", "machine", "plate-loaded", 
 function mobilityFilter(items, mode) {
   return (items || []).filter((it) => !(mode === "calisthenics" && it.gymOnly));
 }
-// homeDays (makeup only): the split days its exercises belong to — see makeupHomeDays.
-export function warmupItemsFor(mobility, dayType, mode, homeDays = []) {
+// makeupItems (makeup only): the drills generated from its exercises — see makeupWarmup.
+export function warmupItemsFor(mobility, dayType, mode, makeupItems = []) {
   if (!mobility) return { general: [], day: [] };
   const general = mobilityFilter(mobility.general, mode);
   // An item listed in the daily reset wins the dupe battle with the day warm-up.
-  // Upper and makeup have no list of their own: merge their days' lists, deduped by name.
-  const days = dayType === "upper" ? ["push", "pull"] : dayType === "makeup" ? homeDays : [dayType];
-  const source = days.flatMap((k) => mobility[k] || []);
+  // Upper has no list of its own: merge push + pull, deduped by name.
+  const days = dayType === "upper" ? ["push", "pull"] : [dayType];
+  const source = dayType === "makeup" ? makeupItems : days.flatMap((k) => mobility[k] || []);
   const names = new Set(general.map((it) => it.name.trim().toLowerCase()));
   const day = [];
   for (const it of mobilityFilter(source, mode)) {
@@ -1021,10 +1021,89 @@ function gymHomeDay(config, exerciseId) {
   return homeDayOf(config, "gym", exerciseId) || (extra && extra.day) || null;
 }
 
-// Split days a set of drafted exercises comes from, in push/pull/legs order.
-export function makeupHomeDays(config, exercises) {
-  const days = new Set((exercises || []).map((e) => gymHomeDay(config, e.exerciseId)));
-  return DAY_KEYS.filter((k) => days.has(k));
+/* Generated makeup warm-up. Each lift is recognised by name (so renamed and
+   added exercises work too; first match wins), which gives:
+     works    muscles it uses, main one first
+     compound heavy enough to deserve a full ramp when it comes cold
+     drills   items from the push/pull/legs warm-ups that prepare it
+   No drills means a small isolation lift: its light set is the warm-up. */
+const LIFT_PREP = [
+  { match: /carry/, works: [], drills: ["wu-l-sideplank"] },
+  { match: /captain|(knee|leg) raise|crunch|plank|\babs?\b/, works: [], drills: ["wu-l-deadbug"] },
+  { match: /calf/, works: ["calves"], drills: ["wu-g-jumprope"] },
+  { match: /(leg|hamstring|nordic).*curl/, works: ["hamstrings"], drills: ["wu-l-slbridge"] },
+  { match: /deadlift|\brdl\b|good ?morning|back ext|hip thrust/, works: ["hamstrings", "glutes"], compound: true, drills: ["wu-l-deadbug", "wu-l-slbridge", "wu-l-sideplank"] },
+  { match: /squat|leg press|lunge|step-?up|leg ext/, works: ["quads", "glutes"], compound: true, drills: ["wu-g-tfl", "wu-l-slbridge", "wu-l-sideplank", "wu-g-jumprope", "wu-g-bandwalk"] },
+  // A row with no chest support is also a held hinge: brace the trunk first.
+  { match: /(bent|barbell|pendlay).*\brow/, works: ["back", "biceps", "traps", "rear delts"], compound: true, drills: ["wu-l-quadrot", "wu-l-deadbug", "wu-l-slbridge", "wu-l-scapdown"] },
+  { match: /\brows?\b/, works: ["back", "biceps", "traps", "rear delts"], compound: true, drills: ["wu-l-quadrot", "wu-l-scapdown"] },
+  { match: /pull-?down|pull-?up|chin-?up/, works: ["back", "biceps"], compound: true, drills: ["wu-l-lats", "wu-l-scapdown", "wu-l-sapd"] },
+  { match: /face ?pull|rear[- ]delt|reverse fly/, works: ["rear delts"], drills: ["wu-l-quadrot", "wu-p-extrot"] },
+  { match: /shrug/, works: ["traps"], drills: ["wu-l-scapdown"] },
+  { match: /push-?down|tricep|skull|\bdips?\b/, works: ["triceps"], drills: [] },
+  { match: /curl/, works: ["biceps"], drills: [] },
+  { match: /(shoulder|overhead|military|arnold).*press/, works: ["shoulders", "triceps"], compound: true, drills: ["wu-p-tspine", "wu-p-needle", "wu-p-extrot"] },
+  { match: /(lateral|front|side).*raise/, works: ["shoulders"], drills: ["wu-p-extrot"] },
+  { match: /bench|chest|press|push-?up|\bfl(y|ies|ye)\b/, works: ["chest", "shoulders", "triceps"], compound: true, drills: ["wu-p-pec", "wu-p-tspine", "wu-p-extrot", "wu-p-pushup"] },
+];
+const liftPrep = (e) => LIFT_PREP.find((r) => r.match.test(String(e.name || "").toLowerCase())) || null;
+
+// Order to do them in: loosen, rotate, switch on, then the moving ones.
+const DRILL_ORDER = [
+  "wu-p-pec", "wu-p-tspine", "wu-l-lats", "wu-g-tfl", "wu-p-needle", "wu-l-quadrot",
+  "wu-l-deadbug", "wu-l-slbridge", "wu-l-sideplank", "wu-p-extrot", "wu-l-scapdown", "wu-l-sapd",
+  "wu-p-pushup", "wu-g-jumprope", "wu-g-bandwalk",
+];
+
+/* The drills a makeup's exercises call for, each with forLifts: the names of
+   the lifts it's there for. Skipped rows don't count (that includes lifts held
+   by a QL gate), but a drill already ticked off stays. A lift LIFT_PREP can't
+   recognise brings its whole day's warm-up. */
+export function makeupWarmup(config, exercises, done = {}) {
+  const mobility = config.mobility || {};
+  const library = DAY_KEYS.flatMap((k) => mobility[k] || []);
+  const picked = new Map(); // by name: the same drill has a different id on each day
+  const add = (item, lift) => {
+    if (!item) return;
+    const key = item.name.trim().toLowerCase();
+    if (!picked.has(key)) picked.set(key, { ...item, forLifts: [] });
+    const { forLifts } = picked.get(key);
+    if (lift && !forLifts.includes(lift)) forLifts.push(lift);
+  };
+  const active = (exercises || []).filter((e) => !e.skipped);
+  // Both are mid-back rotations; one is enough.
+  const threading = active.some((e) => { const p = liftPrep(e); return p && p.drills.includes("wu-p-needle"); });
+  for (const e of active) {
+    const prep = liftPrep(e);
+    if (prep) {
+      for (const id of prep.drills) {
+        const use = id === "wu-l-quadrot" && threading ? "wu-p-needle" : id;
+        add(library.find((it) => it.id === use), e.name);
+      }
+    } else {
+      for (const it of mobility[gymHomeDay(config, e.exerciseId)] || []) add(it, e.name);
+    }
+  }
+  for (const it of library) if (done[it.id]) add(it, null);
+  const rank = (it) => { const i = DRILL_ORDER.indexOf(it.id); return i < 0 ? DRILL_ORDER.length : i; };
+  return [...picked.values()].sort((a, b) => rank(a) - rank(b));
+}
+
+/* Lifts that come cold in a makeup: nothing earlier in the session has worked
+   their main muscle, as it would have on their own day (rope pushdowns after
+   benching). Maps exerciseId to "ramp" (the full three-step warm-up) or
+   "light" (one easy set). Lifts with their own ramp already have it covered. */
+export function coldLifts(exercises) {
+  const warm = new Set();
+  const cold = {};
+  for (const e of exercises || []) {
+    if (e.skipped || e.coreSlot) continue;
+    const prep = liftPrep(e);
+    const works = prep ? prep.works : [];
+    if (!e.warmupRamp && !warm.has(works[0])) cold[e.exerciseId] = prep && prep.compound && !e.unilateral ? "ramp" : "light";
+    works.forEach((m) => warm.add(m));
+  }
+  return cold;
 }
 
 // Legs work that doesn't load the QL. The name match covers lifts added by
@@ -2008,7 +2087,7 @@ export default function App() {
     // history answers "did the warm-up and core actually happen?"
     let warmup, core;
     if (config && config.mobility) {
-      const wu = warmupItemsFor(config.mobility, d.dayType, d.mode, makeupHomeDays(config, d.exercises));
+      const wu = warmupItemsFor(config.mobility, d.dayType, d.mode, d.dayType === "makeup" ? makeupWarmup(config, d.exercises, d.warmupDone) : []);
       const wd = d.warmupDone || {};
       const wuItems = [...wu.general, ...wu.day];
       if (wuItems.length > 0) warmup = wuItems.map((it) => ({ id: it.id, name: it.name, done: !!wd[it.id] }));
@@ -3018,11 +3097,10 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
   const plannedSets = active.reduce((n, e) => n + (isMakeup || !e.coreSlot ? Number(e.targetSets) || 0 : 0), 0);
   const allLogged = active.length > 0 && active.every((e) => e.sets.length >= e.targetSets);
   const dayName = DAY_LABEL[draft.dayType] || draft.dayType;
-  const homeDays = isMakeup ? makeupHomeDays(config, draft.exercises) : [];
-  const warmupName = isMakeup ? homeDays.map((k) => DAY_LABEL[k]).join(" + ") : `${dayName}-day`;
+  const cold = isMakeup && draft.mode === "gym" ? coldLifts(draft.exercises) : {};
   let warmSections = null;
   if (mobility) {
-    const wu = warmupItemsFor(mobility, draft.dayType, draft.mode, homeDays);
+    const wu = warmupItemsFor(mobility, draft.dayType, draft.mode, isMakeup ? makeupWarmup(config, draft.exercises, draft.warmupDone) : []);
     warmSections = [
       {
         title: "Daily reset",
@@ -3030,7 +3108,9 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
         foot: "Daily for 2 weeks before evaluating. Markers: butterfly knee symmetry + right figure-4 range vs left.",
         items: wu.general,
       },
-      ...(warmupName ? [{ title: `${warmupName} warm-up`, items: wu.day }] : []), // a core-only makeup has none
+      isMakeup
+        ? { title: "For today's lifts", sub: "built from what you picked", items: wu.day, empty: "No drills needed. The light set on each exercise is the warm-up." }
+        : { title: `${dayName}-day warm-up`, items: wu.day },
     ];
   }
   const coreItems = coreItemsFor(mobility, draft.dayType, draft.mode);
@@ -3059,6 +3139,7 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
           count={draft.exercises.length}
           mode={draft.mode}
           open={ex.exerciseId === openId}
+          cold={cold[ex.exerciseId]}
           onOpen={setOpenPick}
           onAllSets={(id) => setOpenPick(nextOpenExercise(draft.exercises, id))}
           mutateDraft={mutateDraft}
@@ -3277,6 +3358,7 @@ function WarmupRow({ item, checked, onToggle }) {
             </span>
           ) : null}
         </span>
+        {item.forLifts && item.forLifts.length > 0 ? <span className="mt-0.5 block text-xs font-semibold text-lime-300">For {item.forLifts.join(", ")}</span> : null}
         {item.note ? <span className="mt-1 block text-xs leading-relaxed text-zinc-500">{item.note}</span> : null}
       </span>
       <span className="shrink-0 pl-1 text-right text-xs font-semibold tabular-nums text-zinc-400">{item.dose}</span>
@@ -3309,7 +3391,7 @@ function MobilityScreen({ title, subtitle, sections, doneLabel, done, onToggle, 
               </div>
               <div className="flex flex-col divide-y divide-zinc-800 rounded-2xl border border-zinc-800 bg-zinc-900">
                 {sec.items.length === 0 && (
-                  <div className="px-4 py-4 text-sm text-zinc-600">Nothing here yet.</div>
+                  <div className="px-4 py-4 text-sm text-zinc-600">{sec.empty || "Nothing here yet."}</div>
                 )}
                 {sec.items.map((it) => (
                   <WarmupRow key={it.id} item={it} checked={!!done[it.id]} onToggle={() => onToggle(it.id)} />
@@ -3417,7 +3499,8 @@ function patchExercise(draft, idx, patch) {
 
 // One row of the workout: a summary line when closed, the logging controls when
 // open. Stays mounted either way, so ramp-set ticks survive closing it.
-function ExerciseCard({ ex, idx, count, mode, open, onOpen, onAllSets, mutateDraft, onSetLogged, onAcceptGate, onAdvanceRung, pushToast }) {
+// `cold` (makeup only): warm-up sets this lift doesn't normally need — see coldLifts.
+function ExerciseCard({ ex, idx, count, mode, open, cold, onOpen, onAllSets, mutateDraft, onSetLogged, onAcceptGate, onAdvanceRung, pushToast }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(!!ex.note);
   const [warmupDone, setWarmupDone] = useState({});
@@ -3656,10 +3739,10 @@ function ExerciseCard({ ex, idx, count, mode, open, onOpen, onAllSets, mutateDra
         <div className="mt-1 text-xs text-zinc-500">Last note: “{ex.lastPerf.note}”</div>
       ) : null}
 
-      {mode === "gym" && ex.warmupRamp && ex.sets.length === 0 && rampWeights(Number(ex.pending.weight) || 0, ex.increment) ? (
+      {mode === "gym" && (ex.warmupRamp || cold) && ex.sets.length === 0 && rampWeights(Number(ex.pending.weight) || 0, ex.increment) ? (
         (() => {
           const ramp = rampWeights(Number(ex.pending.weight) || 0, ex.increment);
-          const stages = [
+          const stages = !ex.warmupRamp && cold === "light" ? [{ key: "half", label: fmtW(ramp.half), weight: ramp.half, reps: 10 }] : [
             { key: "light", label: "light", weight: null, reps: 10 },
             { key: "half", label: fmtW(ramp.half), weight: ramp.half, reps: 8 },
             { key: "threeQ", label: fmtW(ramp.threeQ), weight: ramp.threeQ, reps: 4 },
