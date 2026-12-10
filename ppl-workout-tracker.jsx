@@ -6,7 +6,7 @@ import {
   Dumbbell, History as HistoryIcon, TrendingUp, Settings as SettingsIcon,
   Plus, Minus, X, Check, ChevronLeft, ChevronDown, ChevronUp, MoreVertical,
   Trash2, Pencil, Ban, RotateCcw, AlertTriangle, Loader2, ArrowUp, ArrowDown,
-  Heart, Flame, ChevronRight, Shield, Scale, Footprints,
+  Heart, Flame, ChevronRight, Shield, Scale, Footprints, ListChecks,
 } from "lucide-react";
 
 /* ============================================================
@@ -260,7 +260,9 @@ export function migrateLegsSwapNov2026(c) {
 
 const DAY_KEYS = ["push", "pull", "legs"];
 const EVENT_LABEL = { golf: "Golf", bowling: "Bowling", softball: "Softball" };
-const DAY_LABEL = { push: "Push", pull: "Pull", legs: "Legs", upper: "Upper", run: "Run", event: "Event" };
+const DAY_LABEL = { push: "Push", pull: "Pull", legs: "Legs", upper: "Upper", run: "Run", event: "Event", makeup: "Makeup" };
+// "Push day", but "Makeup session": a makeup isn't a day of the split.
+export const dayPhrase = (dayType) => (dayType === "makeup" ? "Makeup session" : `${DAY_LABEL[dayType] || dayType} day`);
 const LOAD_LABEL = {
   "db-pair": "per DB", "db-single": "DB", stack: "stack",
   machine: "machine", "plate-loaded": "loaded", "bodyweight-plus": "BW +",
@@ -272,12 +274,14 @@ const LOAD_TYPES = ["db-pair", "db-single", "stack", "machine", "plate-loaded", 
 function mobilityFilter(items, mode) {
   return (items || []).filter((it) => !(mode === "calisthenics" && it.gymOnly));
 }
-function warmupItemsFor(mobility, dayType, mode) {
+// homeDays (makeup only): the split days its exercises belong to — see makeupHomeDays.
+export function warmupItemsFor(mobility, dayType, mode, homeDays = []) {
   if (!mobility) return { general: [], day: [] };
   const general = mobilityFilter(mobility.general, mode);
   // An item listed in the daily reset wins the dupe battle with the day warm-up.
-  // Upper has no list of its own: merge push + pull, deduped by name.
-  const source = dayType === "upper" ? [...(mobility.push || []), ...(mobility.pull || [])] : mobility[dayType];
+  // Upper and makeup have no list of their own: merge their days' lists, deduped by name.
+  const days = dayType === "upper" ? ["push", "pull"] : dayType === "makeup" ? homeDays : [dayType];
+  const source = days.flatMap((k) => mobility[k] || []);
   const names = new Set(general.map((it) => it.name.trim().toLowerCase()));
   const day = [];
   for (const it of mobilityFilter(source, mode)) {
@@ -289,7 +293,7 @@ function warmupItemsFor(mobility, dayType, mode) {
   return { general, day };
 }
 function coreItemsFor(mobility, dayType, mode) {
-  if (!mobility || !mobility.core) return [];
+  if (!mobility || !mobility.core || dayType === "makeup") return []; // makeup core is opt-in, picked as exercises
   const source = dayType === "upper" ? [...(mobility.core.push || []), ...(mobility.core.pull || [])] : mobility.core[dayType];
   const seen = new Set();
   return mobilityFilter(source, mode).filter((it) => {
@@ -637,6 +641,10 @@ export function findLastPerf(sessions, exerciseId) {
 
 // Lifting sessions drive the clocks; runs and events sit outside them.
 export const isLiftEntry = (e) => !!e && e.mode !== "run" && e.mode !== "event";
+// Sessions that count as a training day (week status, deload counter). A
+// makeup is real lifting, so it stays an isLiftEntry and feeds exercise
+// history, but it finishes an earlier day rather than being one of its own.
+export const isSplitSession = (e) => isLiftEntry(e) && e.dayType !== "makeup";
 
 // Calendar-day difference in local time, so "day 11" flips at midnight the way
 // a person counts it. (daysAgo() elsewhere uses 24h blocks; the clocks can't —
@@ -649,6 +657,7 @@ export function calDaysBetween(iso, now = new Date()) {
   return Math.round((to.getTime() - from.getTime()) / 86400000);
 }
 
+// No "makeup" here on purpose: a makeup never resets a clock.
 const BUCKET_COVERS = { push: ["push"], pull: ["pull"], legs: ["legs"], upper: ["push", "pull"] };
 
 /* Three clocks — push, pull, legs — each reading days since that bucket was
@@ -703,7 +712,7 @@ export function weekStatus(index, now = new Date()) {
   const counts = starts.map((s) => {
     const end = new Date(s.getFullYear(), s.getMonth(), s.getDate() + 7);
     return index.filter((e) => {
-      if (!isLiftEntry(e)) return false;
+      if (!isSplitSession(e)) return false;
       const t = new Date(e.date);
       return t >= s && t < end;
     }).length;
@@ -780,7 +789,7 @@ export function qlPromptPick(index, now = new Date()) {
 export function qlPromptText(entry) {
   if (entry.dayType === "run") return `After your run ${fullDate(entry.date)} — how's the right QL today?`;
   if (entry.dayType === "event") return `After ${(entry.headline || "the event").toLowerCase()} ${fullDate(entry.date)} — how's the right QL today?`;
-  return `${DAY_LABEL[entry.dayType] || entry.dayType} day ${shortDate(entry.date)} — how's the right QL today?`;
+  return `${dayPhrase(entry.dayType)} ${shortDate(entry.date)} — how's the right QL today?`;
 }
 
 /* Gated-slot evaluation for a fresh draft. A gated lift is active only when
@@ -843,7 +852,7 @@ export function deloadDue(index, rules, now = new Date()) {
   const liftsIn = (start) => {
     const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 7);
     return index.filter((e) => {
-      if (!isLiftEntry(e)) return false;
+      if (!isSplitSession(e)) return false;
       const t = new Date(e.date);
       return t >= start && t < end;
     }).length;
@@ -967,6 +976,131 @@ export function recentEntriesFor(index, exerciseId, homeDay, mode, cap = 6) {
   return out;
 }
 
+/* ---------- makeup sessions (exported for tests) ----------
+   A makeup is a hand-picked list of exercises from any day, for lifts skipped
+   earlier. dayType "makeup", mode "gym". */
+
+// Core the picker offers: the active ladder rung + every day's extras.
+export function makeupCoreChoices(coreList) {
+  const rung = activeCoreRung(coreList);
+  return [...(rung ? [rung] : []), ...(coreList || []).filter((ex) => ex.day)];
+}
+
+// Config entries for a list of exercise ids, in that order. Looks through the
+// whole core list, not just the choices above, so reopening an old makeup
+// still finds a rung that has since graduated.
+export function makeupPlan(config, ids) {
+  const allLifts = DAY_KEYS.flatMap((k) => config.days[k] || []);
+  const lifts = [];
+  const core = [];
+  for (const id of new Set(ids || [])) {
+    const lift = allLifts.find((e) => e.id === id);
+    const rung = lift ? null : (config.core || []).find((e) => e.id === id);
+    if (lift) lifts.push(lift);
+    else if (rung) core.push(rung);
+  }
+  return { lifts, core };
+}
+
+// What a session of this type drafts: its lifts, then its after-lifts core.
+// `ids` is the hand-picked list and only matters for a makeup.
+function sessionPlan(config, dayType, mode, ids) {
+  if (dayType === "makeup") return makeupPlan(config, ids);
+  return {
+    lifts: dayType === "upper"
+      ? upperTemplate(config, mode)
+      : (mode === "gym" ? config.days[dayType] : config.calisthenics[dayType]) || [],
+    core: mode === "gym" ? coreSlotsFor(config.core, dayType) : [],
+  };
+}
+
+// The split day a gym exercise belongs to. A core day extra (suitcase carry)
+// belongs to the day it's drafted on; ladder rungs run every day, so null.
+function gymHomeDay(config, exerciseId) {
+  const extra = (config.core || []).find((e) => e.id === exerciseId);
+  return homeDayOf(config, "gym", exerciseId) || (extra && extra.day) || null;
+}
+
+// Split days a set of drafted exercises comes from, in push/pull/legs order.
+export function makeupHomeDays(config, exercises) {
+  const days = new Set((exercises || []).map((e) => gymHomeDay(config, e.exerciseId)));
+  return DAY_KEYS.filter((k) => days.has(k));
+}
+
+// Legs work that doesn't load the QL. The name match covers lifts added by
+// hand in Settings, which get random ids.
+const isQlExempt = (e) =>
+  ["slcurl", "calf-sl-standing", "calf-seated"].includes(e.exerciseId) || /\bcalf\b|\bsingle[- ]leg curl/i.test(e.name || "");
+
+/* Does this session need a next-day QL check? Legs day always does, and so
+   does any gym session where a gated lift logged sets. A makeup has no day to
+   go by, so its legs exercises decide: any that logged sets, bar the exempt
+   ones. exercises: draft rows ({ exerciseId, name, gated, sets }). */
+export function needsQlCheck(config, dayType, mode, exercises) {
+  if (mode !== "gym") return false;
+  if (dayType === "legs") return true;
+  const logged = (exercises || []).filter((e) => e.sets && e.sets.length > 0);
+  if (logged.some((e) => e.gated)) return true;
+  return dayType === "makeup" && logged.some((e) => gymHomeDay(config, e.exerciseId) === "legs" && !isQlExempt(e));
+}
+
+const MISSED_WINDOW_DAYS = 10;
+const TOP_UP_DAYS = 2;
+
+/* Ids of lifts skipped in the latest session of each bucket and not done
+   since — the makeup checklist's pre-checked rows. Core is never included.
+
+   The hard part is which session counts as "the latest". Before makeups
+   existed, skipped lifts were logged as a second push/pull session, so the
+   newest "pull" may be just curls + face pulls; judged against the full pull
+   plan it would make the rows done the day before look missed. So:
+   - Same-bucket sessions on one calendar day are read as one session.
+   - A MAIN session hits at least half of its planned slots. It always counts.
+   - A shorter one counts only if it includes the bucket's first slot (a real
+     session cut short: benched, then left) and there's no main session in the
+     TOP_UP_DAYS before it. Otherwise it's a top-up of that earlier session:
+     not judged itself, but its lifts still count as done. */
+export function missedExercises(config, index, now = new Date()) {
+  const lifts = (index || [])
+    .filter((e) => isLiftEntry(e) && Array.isArray(e.exerciseIds))
+    .map((e) => ({ ...e, ago: calDaysBetween(e.date, now) }))
+    .filter((e) => e.ago >= 0 && e.ago <= MISSED_WINDOW_DAYS);
+  const upperIds = new Set(upperTemplate(config).map((ex) => ex.id));
+  const hit = (slot, ids) => slot.some((ex) => ids.includes(ex.id));
+  const hits = (slots, ids) => slots.filter((slot) => hit(slot, ids)).length;
+  const missed = [];
+  for (const bucket of DAY_KEYS) {
+    const allSlots = slotGroups(config.days[bucket]);
+    if (allSlots.length === 0) continue;
+    const upperSlots = allSlots.filter((slot) => slot.some((ex) => upperIds.has(ex.id)));
+    const byDay = new Map(); // days ago -> that day's merged session
+    for (const e of lifts) {
+      if (e.mode !== "gym" || !(BUCKET_COVERS[e.dayType] || []).includes(bucket)) continue;
+      const slots = e.dayType === "upper" ? upperSlots : allSlots;
+      const n = hits(slots, e.exerciseIds);
+      const day = byDay.get(e.ago) || { ago: e.ago, ids: [], slots, best: n };
+      day.ids.push(...e.exerciseIds);
+      if (n > day.best) { day.slots = slots; day.best = n; } // the fullest session sets the day's plan
+      byDay.set(e.ago, day);
+    }
+    const sessions = [...byDay.values()].sort((a, b) => a.ago - b.ago); // newest first
+    const isMain = (s) => hits(s.slots, s.ids) * 2 >= s.slots.length;
+    const latest = sessions.find((s) =>
+      isMain(s) ||
+      (hit(s.slots[0], s.ids) && !sessions.some((o) => o.ago > s.ago && o.ago <= s.ago + TOP_UP_DAYS && isMain(o))));
+    if (!latest) continue;
+    const done = lifts.filter((e) => e.ago <= latest.ago).flatMap((e) => e.exerciseIds);
+    for (const slot of latest.slots) {
+      if (hit(slot, done)) continue;
+      // A gated chain is one slot: suggest only the member the gates would run today.
+      const rows = applyGateSlots(slot.map((ex) => ({ ...ex, exerciseId: ex.id, sets: [] })), index, now);
+      const active = rows.find((r) => !r.skipped);
+      if (active) missed.push(active.id);
+    }
+  }
+  return missed;
+}
+
 // One-line explanation for the home screen.
 export function nextDayReason(pick) {
   if (pick.reason !== "stale") return "Next in rotation";
@@ -1017,7 +1151,7 @@ function headlineFor(exercises) {
   const best = bestSetOf(ex);
   if (!best) return "";
   const rep = fmtSetShort(best, ex);
-  if (best.weight != null) return `${ex.name} ${fmtW(best.weight)}×${rep}`;
+  if (Number(best.weight) > 0) return `${ex.name} ${fmtW(best.weight)}×${rep}`; // bodyweight reads "×12", not "0×12"
   return `${ex.name} ×${rep}`;
 }
 
@@ -1137,7 +1271,7 @@ export function buildHealthPayload(session, weights) {
       ...healthEntry(session, { weights }),
       workoutType: session.mode === "calisthenics" ? "Functional Strength Training" : "Traditional Strength Training",
       sets,
-      summary: `${DAY_LABEL[session.dayType] || session.dayType} day — ${sets} sets · ${headlineFor(session.exercises || [])}`,
+      summary: `${dayPhrase(session.dayType)} — ${sets} sets · ${headlineFor(session.exercises || [])}`,
     },
     null,
     2
@@ -1660,19 +1794,18 @@ export default function App() {
   }, [loadSession, persist]);
 
   /* --- start workout --- */
-  const startWorkout = useCallback(async (dayType, mode, hold) => {
+  // pickedIds: makeup only — the exercises checked in the picker.
+  const startWorkout = useCallback(async (dayType, mode, hold, pickedIds) => {
     if (!config || starting) return;
+    const { lifts: plan, core: corePlan } = sessionPlan(config, dayType, mode, pickedIds);
+    if (dayType === "makeup" && plan.length + corePlan.length === 0) return;
     setStarting(true);
     try {
-      const plan =
-        dayType === "upper"
-          ? upperTemplate(config, mode)
-          : (mode === "gym" ? config.days[dayType] : config.calisthenics[dayType]) || [];
       // Per-exercise history across any dayType (Upper <-> Push/Pull);
       // sessions load newest first and are cached after the first load.
       const sessionsByEx = new Map();
       for (const ex of plan) {
-        const homeDay = dayType === "upper" ? homeDayOf(config, mode, ex.id) || dayType : dayType;
+        const homeDay = dayType === "upper" || dayType === "makeup" ? homeDayOf(config, mode, ex.id) || dayType : dayType;
         const list = [];
         for (const e of recentEntriesFor(index, ex.id, homeDay, mode, 6)) {
           const s = await loadSession(e.id);
@@ -1691,19 +1824,18 @@ export default function App() {
         })
       );
       applyGateSlots(exercises, index, now);
-      // After-lifts core: append the active ladder rung + day extras (own section, own history).
-      if (mode === "gym") {
-        for (const rung of coreSlotsFor(config.core, dayType)) {
-          if (exercises.some((e) => e.exerciseId === rung.id)) continue;
-          const coreSessions = [];
-          for (const e of recentEntriesFor(index, rung.id, null, mode, 6)) {
-            const s = await loadSession(e.id);
-            if (s) coreSessions.push(s);
-          }
-          const de = buildDraftExercise(rung, coreSessions, mode, { now, rules: config.rules, deloadWeek: inDeloadWeek(config.rules, now), hold: !!hold });
-          de.coreSlot = true;
-          exercises.push(de);
+      // After-lifts core (own section, own history): the active ladder rung +
+      // day extras, or on a makeup only what was picked.
+      for (const rung of corePlan) {
+        if (exercises.some((e) => e.exerciseId === rung.id)) continue;
+        const coreSessions = [];
+        for (const e of recentEntriesFor(index, rung.id, null, mode, 6)) {
+          const s = await loadSession(e.id);
+          if (s) coreSessions.push(s);
         }
+        const de = buildDraftExercise(rung, coreSessions, mode, { now, rules: config.rules, deloadWeek: inDeloadWeek(config.rules, now), hold: !!hold });
+        de.coreSlot = true;
+        exercises.push(de);
       }
       // De-dupe the minute-resolution id so two same-minute sessions can't overwrite each other.
       let id = makeSessionId(now);
@@ -1833,7 +1965,7 @@ export default function App() {
     // history answers "did the warm-up and core actually happen?"
     let warmup, core;
     if (config && config.mobility) {
-      const wu = warmupItemsFor(config.mobility, d.dayType, d.mode);
+      const wu = warmupItemsFor(config.mobility, d.dayType, d.mode, makeupHomeDays(config, d.exercises));
       const wd = d.warmupDone || {};
       const wuItems = [...wu.general, ...wu.day];
       if (wuItems.length > 0) warmup = wuItems.map((it) => ({ id: it.id, name: it.name, done: !!wd[it.id] }));
@@ -1846,17 +1978,12 @@ export default function App() {
         });
       }
     }
-    // QL-bearing: legs-gym (legs work is inherently QL-relevant) plus any gym
-    // session where a gated proper lift actually logged sets — the lift
-    // triggers the next-day check, not the day it ran on.
-    const needsQlCheck =
-      d.mode === "gym" &&
-      (d.dayType === "legs" || d.exercises.some((e) => e.gated && e.sets.length > 0));
+    const qlNeeded = needsQlCheck(config, d.dayType, d.mode, d.exercises);
     const session = {
       id: d.id, date: d.date, endDate: new Date(opts.endAt || Date.now()).toISOString(),
       liftStart: d.liftStart || undefined,
       dayType: d.dayType, mode: d.mode,
-      exercises: kept, qlCheck: needsQlCheck ? null : undefined,
+      exercises: kept, qlCheck: qlNeeded ? null : undefined,
       warmup, core,
       hold: d.hold || undefined,
     };
@@ -1871,18 +1998,20 @@ export default function App() {
     sessionCache.current.set(d.id, session);
     // What the day planned, so history can tell a bailed session from a short
     // plan. Gate-held rows that stayed skipped weren't planned that day, and
-    // the after-lifts core stays out of the day's counts entirely.
+    // the after-lifts core stays out of the day's counts entirely — except on
+    // a makeup, where core is there because it was picked (and may be all there is).
+    const countCore = d.dayType === "makeup";
     const plannedSets = d.exercises.reduce(
-      (n, e) => n + (e.coreSlot || (e.gateHeld && e.skipped) ? 0 : Number(e.targetSets) || 0),
+      (n, e) => n + ((e.coreSlot && !countCore) || (e.gateHeld && e.skipped) ? 0 : Number(e.targetSets) || 0),
       0
     );
     const liftKept = kept.filter((e) => !e.core);
     const entry = {
       id: d.id, date: d.date, dayType: d.dayType, mode: d.mode,
-      headline: headlineFor(liftKept.length > 0 ? liftKept : kept), setCount: countSets(liftKept),
+      headline: headlineFor(liftKept.length > 0 ? liftKept : kept), setCount: countSets(countCore ? kept : liftKept),
       plannedSets: plannedSets > 0 ? plannedSets : undefined,
       exerciseIds: kept.map((e) => e.exerciseId), // history lookups match across dayTypes via this
-      ql: needsQlCheck ? null : undefined,
+      ql: qlNeeded ? null : undefined,
       pr: prNames.length > 0 || undefined,
       hold: d.hold || undefined,
     };
@@ -1926,7 +2055,7 @@ export default function App() {
     setRest(null);
     store.remove("draft");
     setJustFinished(session);
-    pushToast(`${DAY_LABEL[d.dayType]} day saved${d.hold ? " — hold, working weights unchanged" : ""} — ${entry.setCount} sets`, { tone: "success" });
+    pushToast(`${dayPhrase(d.dayType)} saved${d.hold ? " — hold, working weights unchanged" : ""} — ${entry.setCount} sets`, { tone: "success" });
     if (prNames.length > 0) {
       pushToast(`🎉 PR: ${prNames.slice(0, 2).join(", ")}${prNames.length > 2 ? ` +${prNames.length - 2}` : ""}`, { tone: "success", ttl: 6500 });
     }
@@ -1973,13 +2102,12 @@ export default function App() {
     setViewer(null);
     const { dayType, mode } = session;
     const idxSans = index.filter((e) => e.id !== session.id);
-    const plan =
-      dayType === "upper"
-        ? upperTemplate(config, mode)
-        : (mode === "gym" ? config.days[dayType] : config.calisthenics[dayType]) || [];
+    // A makeup's plan is whatever it logged; other days come from config.
+    const { lifts, core: corePlan } = sessionPlan(config, dayType, mode, (session.exercises || []).map((e) => e.exerciseId));
+    const plan = dayType === "makeup" ? [...lifts, ...corePlan] : lifts;
     const sessionsByEx = new Map();
     for (const ex of plan) {
-      const homeDay = dayType === "upper" ? homeDayOf(config, mode, ex.id) || dayType : dayType;
+      const homeDay = dayType === "upper" || dayType === "makeup" ? homeDayOf(config, mode, ex.id) || dayType : dayType;
       const list = [];
       for (const e of recentEntriesFor(idxSans, ex.id, homeDay, mode, 6)) {
         const s = await loadSession(e.id);
@@ -1998,6 +2126,7 @@ export default function App() {
       if (logged && logged.sets && logged.sets.length) {
         de.sets = logged.sets;
         de.note = logged.note || "";
+        if (logged.core) de.coreSlot = true;
         const last = logged.sets[logged.sets.length - 1];
         if (mode === "gym" && last.weight != null) de.pending.weight = last.weight;
         if (de.unilateral) { de.pending.repsL = Number(last.repsL) || de.pending.repsL; de.pending.repsR = Number(last.repsR) || de.pending.repsR; }
@@ -2024,23 +2153,21 @@ export default function App() {
     }
     applyGateSlots(exercises, index, new Date()); // rows with restored sets are left alone
     // After-lifts core rung + day extras (skip any the reopened session already carries).
-    if (mode === "gym") {
-      for (const rung of coreSlotsFor(config.core, dayType)) {
-        if (exercises.some((e) => e.exerciseId === rung.id)) continue;
-        const coreSessions = [];
-        for (const e of recentEntriesFor(idxSans, rung.id, null, mode, 6)) {
-          const s = await loadSession(e.id);
-          if (s) coreSessions.push(s);
-        }
-        const de = buildDraftExercise(rung, coreSessions, mode, {
-          now: new Date(),
-          rules: config.rules,
-          deloadWeek: inDeloadWeek(config.rules, new Date(session.date)),
-          hold: !!session.hold,
-        });
-        de.coreSlot = true;
-        exercises.push(de);
+    for (const rung of corePlan) {
+      if (exercises.some((e) => e.exerciseId === rung.id)) continue;
+      const coreSessions = [];
+      for (const e of recentEntriesFor(idxSans, rung.id, null, mode, 6)) {
+        const s = await loadSession(e.id);
+        if (s) coreSessions.push(s);
       }
+      const de = buildDraftExercise(rung, coreSessions, mode, {
+        now: new Date(),
+        rules: config.rules,
+        deloadWeek: inDeloadWeek(config.rules, new Date(session.date)),
+        hold: !!session.hold,
+      });
+      de.coreSlot = true;
+      exercises.push(de);
     }
     const warmupDone = {};
     for (const w of session.warmup || []) if (w.done) warmupDone[w.id] = true;
@@ -2068,7 +2195,9 @@ export default function App() {
     setIndex((prev) => {
       const next = prev.map((e) =>
         e.id === session.id
-          ? { ...e, headline: session.run ? runHeadline(session.run) : headlineFor(session.exercises), setCount: countSets(session.exercises), ql: session.qlCheck !== undefined ? (session.qlCheck ?? null) : e.ql, ...(session.run ? { runKind: runKindOf(session.run) } : {}) }
+          ? { ...e, headline: session.run ? runHeadline(session.run) : headlineFor(session.exercises), setCount: countSets(session.exercises), ql: session.qlCheck !== undefined ? (session.qlCheck ?? null) : e.ql, ...(session.run ? { runKind: runKindOf(session.run) } : {}),
+            // Keep the id list in step with the edit, or the makeup checklist flags a lift just added here as missed.
+            ...(Array.isArray(e.exerciseIds) ? { exerciseIds: session.exercises.map((x) => x.exerciseId) } : {}) }
           : e
       );
       persist("sessions-index", next, "history");
@@ -2298,7 +2427,7 @@ export default function App() {
               onDiscard={discardDraft}
               onAcceptGate={acceptGateSwap}
               onAdvanceRung={advanceCoreRung}
-              mobility={config.mobility}
+              config={config}
               pushToast={pushToast}
               onSetLogged={onSetLogged}
               restActive={!!rest}
@@ -2447,13 +2576,15 @@ function TabBar({ tab, setTab, hasDraft }) {
 const RUN_WEEKLY_TARGET = 2;
 /* Which kind of run to do. One sport session a week: none in the trailing 7
    days → sport, unless legs was trained in the last 24 h (sprints and cuts on
-   fried legs) → easy, with a note. A sport run already this week → easy. */
+   fried legs) → easy, with a note. A sport run already this week → easy.
+   A makeup counts as legs when it was saved as needing a QL check: `ql` is
+   only present on a makeup entry when needsQlCheck said yes. */
 export function suggestRunKind(index, now = new Date()) {
   const sevenAgoIso = new Date(now.getTime() - 7 * 86400000).toISOString();
   const sport7 = index.some((e) => e.dayType === "run" && runKindOf(e) === "sport" && e.date >= sevenAgoIso);
   if (sport7) return { runKind: "easy", note: null };
   const dayAgoIso = new Date(now.getTime() - 86400000).toISOString();
-  const legs24 = index.some((e) => e.dayType === "legs" && e.date >= dayAgoIso && e.date <= now.toISOString());
+  const legs24 = index.some((e) => (e.dayType === "legs" || (e.dayType === "makeup" && e.ql !== undefined)) && e.date >= dayAgoIso && e.date <= now.toISOString());
   if (legs24) return { runKind: "easy", note: "Sport session after legs recovery — easy today" };
   return { runKind: "sport", note: null };
 }
@@ -2490,6 +2621,8 @@ function HomeScreen({ config, saveConfig, index, mode, setMode, onStart, startin
   // Off by default, per session — a CNS-limited day, not a standing setting.
   const [hold, setHold] = useState(false);
   const startDay = (day) => onStart(day, mode, hold);
+  const [makeupOpen, setMakeupOpen] = useState(false);
+  const missed = missedExercises(config, index, new Date());
   // Clock-based scheduling: suggest whichever bucket is stalest (any lifting
   // mode — a travel day resets its clock just like a gym day). Runs and
   // events sit outside the clocks.
@@ -2552,7 +2685,7 @@ function HomeScreen({ config, saveConfig, index, mode, setMode, onStart, startin
             <Heart size={18} className="mt-1 shrink-0 text-lime-400" />
             <div className="min-w-0 flex-1">
               <div className="text-sm font-semibold text-zinc-100">
-                {DAY_LABEL[justFinished.dayType]} day saved
+                {dayPhrase(justFinished.dayType)} saved
               </div>
               <div className="mt-1 text-xs text-zinc-500">
                 Send it to Apple Health as a strength workout — needs the one-time shortcut described in Settings.
@@ -2720,6 +2853,33 @@ function HomeScreen({ config, saveConfig, index, mode, setMode, onStart, startin
           );
         })}
 
+        {mode === "gym" && (
+          <button
+            disabled={starting}
+            onClick={() => setMakeupOpen(true)}
+            className={`rounded-2xl border border-zinc-800 bg-zinc-900 p-5 text-left active:border-zinc-600 ${TRANS} ${starting ? "opacity-60" : ""}`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <div className="text-2xl font-bold">Makeup</div>
+                  {missed.length > 0 && (
+                    <span className="rounded border border-amber-400 px-1.5 text-xs font-bold text-amber-300">{missed.length} missed</span>
+                  )}
+                </div>
+                <div className="mt-1 text-xs text-zinc-500">
+                  {missed.length > 0
+                    ? makeupPlan(config, missed).lifts.map((ex) => ex.name).join(", ")
+                    : "Nothing missed — pick any exercises. Doesn't move the split."}
+                </div>
+              </div>
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-lime-400 text-black">
+                <ListChecks size={22} />
+              </div>
+            </div>
+          </button>
+        )}
+
         {(() => {
           const lastRun = index.find((e) => e.dayType === "run");
           const chip = runSuggestion(index, nextDay);
@@ -2818,22 +2978,126 @@ function HomeScreen({ config, saveConfig, index, mode, setMode, onStart, startin
           First run — tap a day to start logging. Your seed weights are already loaded.
         </div>
       )}
+
+      {makeupOpen && (
+        <MakeupPicker
+          config={config}
+          index={index}
+          missed={missed}
+          hold={hold}
+          setHold={setHold}
+          starting={starting}
+          onStart={(ids) => onStart("makeup", "gym", hold, ids)}
+          onClose={() => setMakeupOpen(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+// Full-screen checklist that builds a makeup session. Opens with the missed
+// lifts checked; anything can be added or dropped before Start.
+function MakeupPicker({ config, index, missed, hold, setHold, starting, onStart, onClose }) {
+  const [picked, setPicked] = useState(() => new Set(missed));
+  const toggle = (id) => setPicked((prev) => {
+    const next = new Set(prev);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  });
+  const groups = [
+    ...DAY_KEYS.map((k) => ({ title: DAY_LABEL[k], items: config.days[k] || [] })),
+    { title: "Core", items: makeupCoreChoices(config.core) },
+  ].filter((g) => g.items.length > 0);
+  // Session order is list order, whatever order the boxes were tapped in.
+  const ids = groups.flatMap((g) => g.items.map((ex) => ex.id)).filter((id) => picked.has(id));
+  // A gated lift that isn't live starts the session skipped, as on its own day — say so before it's picked.
+  const gateNote = (ex) => {
+    if (!ex.gated) return null;
+    const now = new Date();
+    if (!gateOpenFor(ex, index, now)) return `Held — ${gateReason(ex, index, now)}`;
+    return ex.gateAccepted ? null : "Gate open — swap in after Start";
+  };
+  return (
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-black">
+      <div className="mx-auto max-w-md px-4 pt-4">
+        <header className="sticky top-0 z-10 -mx-4 border-b border-zinc-800 bg-black/90 px-4 py-3 backdrop-blur" style={{ paddingTop: "calc(env(safe-area-inset-top) + 0.75rem)" }}>
+          <div className="flex items-center gap-2">
+            <button onClick={onClose} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-zinc-400 active:bg-zinc-800" aria-label="back">
+              <ChevronLeft size={22} />
+            </button>
+            <div>
+              <div className="text-base font-bold">Makeup session</div>
+              <div className="text-xs text-zinc-500">
+                {missed.length > 0 ? "Missed lifts are checked — change anything" : "Nothing missed — pick any exercises"}
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <div className="flex flex-col gap-4 pt-4">
+          {groups.map((g) => (
+            <section key={g.title}>
+              <div className="px-1 pb-2 text-xs font-semibold uppercase tracking-widest text-zinc-500">{g.title}</div>
+              <div className="flex flex-col divide-y divide-zinc-800 rounded-2xl border border-zinc-800 bg-zinc-900">
+                {g.items.map((ex) => {
+                  const checked = picked.has(ex.id);
+                  const note = gateNote(ex);
+                  return (
+                    <button key={ex.id} role="checkbox" aria-checked={checked} onClick={() => toggle(ex.id)} className="flex min-h-12 items-center gap-3 px-4 py-3 text-left">
+                      <span
+                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border ${TRANS} ${
+                          checked ? "border-lime-400 bg-lime-400 text-black" : "border-zinc-600"
+                        }`}
+                      >
+                        {checked ? <Check size={14} /> : null}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-semibold text-zinc-100">{ex.name}</span>
+                        {note ? <span className="mt-0.5 block text-xs text-zinc-500">{note}</span> : null}
+                      </span>
+                      {missed.includes(ex.id) && <span className="shrink-0 text-xs font-semibold text-amber-300">missed</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+          <div className="flex items-center justify-between gap-3 px-1">
+            <div className={`text-sm font-semibold ${hold ? "text-amber-300" : "text-zinc-100"}`}>Hold loads today</div>
+            <ToggleBtn value={hold} onChange={setHold} />
+          </div>
+        </div>
+
+        <div className="sticky bottom-0 -mx-4 mt-4 border-t border-zinc-800 bg-black/90 px-4 pt-3 backdrop-blur" style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 0.75rem)" }}>
+          <button
+            onClick={() => onStart(ids)}
+            disabled={ids.length === 0 || starting}
+            className={`h-14 w-full rounded-2xl bg-lime-400 text-base font-bold text-black active:bg-lime-300 ${TRANS} ${ids.length === 0 || starting ? "opacity-40" : ""}`}
+          >
+            {ids.length === 0 ? "Pick at least one exercise" : `Start · ${ids.length} exercise${ids.length === 1 ? "" : "s"}`}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
 
 /* ---------- logging ---------- */
 
-function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAcceptGate, onAdvanceRung, mobility, pushToast, onSetLogged, restActive }) {
+function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAcceptGate, onAdvanceRung, config, pushToast, onSetLogged, restActive }) {
+  const mobility = config.mobility;
+  const isMakeup = draft.dayType === "makeup";
   const [armedDiscard, setArmedDiscard] = useArmed();
   const [armedFinish, setArmedFinish] = useArmed(3600);
   const [finishing, setFinishing] = useState(false);
   const [showMobility, setShowMobility] = useState(false);
-  const totalSets = countSets(draft.exercises.filter((e) => !e.coreSlot)); // core is tracked separately
+  const totalSets = countSets(draft.exercises.filter((e) => isMakeup || !e.coreSlot)); // core is tracked separately, except on a makeup
   const dayName = DAY_LABEL[draft.dayType] || draft.dayType;
+  const homeDays = isMakeup ? makeupHomeDays(config, draft.exercises) : [];
+  const warmupName = isMakeup ? homeDays.map((k) => DAY_LABEL[k]).join(" + ") : `${dayName}-day`;
   let warmSections = null;
   if (mobility) {
-    const wu = warmupItemsFor(mobility, draft.dayType, draft.mode);
+    const wu = warmupItemsFor(mobility, draft.dayType, draft.mode, homeDays);
     warmSections = [
       {
         title: "Daily reset",
@@ -2841,7 +3105,7 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
         foot: "Daily for 2 weeks before evaluating. Markers: butterfly knee symmetry + right figure-4 range vs left.",
         items: wu.general,
       },
-      { title: `${dayName}-day warm-up`, items: wu.day },
+      ...(warmupName ? [{ title: `${warmupName} warm-up`, items: wu.day }] : []), // a core-only makeup has none
     ];
   }
   const coreItems = coreItemsFor(mobility, draft.dayType, draft.mode);
@@ -2901,7 +3165,7 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
           <Flame size={18} className="shrink-0 text-lime-400" />
           <div className="min-w-0 flex-1">
             <div className="text-sm font-semibold text-zinc-100">Warm-up & mobility</div>
-            <div className="text-xs text-zinc-500">Daily reset + {dayName}-day warm-up</div>
+            <div className="text-xs text-zinc-500">Daily reset{warmupName ? ` + ${warmupName} warm-up` : ""}</div>
           </div>
           <span className={`shrink-0 text-xs font-semibold tabular-nums ${wuDoneCount >= wuAll.length && wuAll.length > 0 ? "text-lime-400" : "text-zinc-500"}`}>
             {wuDoneCount}/{wuAll.length}
@@ -2944,8 +3208,8 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
         <section className="flex flex-col gap-2">
           <div className="flex items-center gap-2 px-1 pt-1">
             <Shield size={16} className="text-lime-400" />
-            <span className="text-sm font-semibold text-zinc-100">Core — after lifts</span>
-            <span className="text-xs text-zinc-500">tracked separately</span>
+            <span className="text-sm font-semibold text-zinc-100">{isMakeup ? "Core" : "Core — after lifts"}</span>
+            {!isMakeup && <span className="text-xs text-zinc-500">tracked separately</span>}
           </div>
           {draft.exercises.map((ex, i) =>
             ex.coreSlot ? (
@@ -3012,7 +3276,7 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
       {showMobility && warmSections && (
         <MobilityScreen
           title="Warm-up & mobility"
-          subtitle={`${dayName} day · check them off as you go`}
+          subtitle={`${dayPhrase(draft.dayType)} · check them off as you go`}
           sections={warmSections}
           doneLabel="Done — start lifting"
           done={warmupDone}
@@ -3686,7 +3950,7 @@ function SessionViewer({ id, config, weights, loadSession, onClose, onSave, onDe
         ...prev,
         exercises: [...prev.exercises, {
           exerciseId: p.id, name: p.name,
-          unilateral: p.unilateral || undefined, timed: p.timed || undefined,
+          unilateral: p.unilateral || undefined, timed: p.timed || undefined, core: p.isCore || undefined,
           sets: [firstSet], note: "",
         }],
       };
@@ -3958,7 +4222,9 @@ function SessionViewer({ id, config, weights, loadSession, onClose, onSave, onDe
             })()}
 
             {editing && (() => {
-              const plan = (s.mode === "gym" ? config.days[s.dayType] : config.calisthenics[s.dayType]) || [];
+              const plan = s.dayType === "makeup"
+                ? [...DAY_KEYS.flatMap((k) => config.days[k] || []), ...makeupCoreChoices(config.core).map((ex) => ({ ...ex, isCore: true }))]
+                : (s.mode === "gym" ? config.days[s.dayType] : config.calisthenics[s.dayType]) || [];
               const missingPlan = plan.filter((p) => !edit.exercises.some((e) => e.exerciseId === p.id));
               if (missingPlan.length === 0) return null;
               return (

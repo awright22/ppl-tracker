@@ -1365,6 +1365,236 @@ section("run warm-up: sport-only lateral prep");
   });
 }
 
+/* ================= makeup sessions ================= */
+
+// Index entries as the app saves them: newest first, exerciseIds listed.
+const logged = (dayType, dateIso, exerciseIds, extra = {}) => lift(dayType, dateIso, { exerciseIds, ...extra });
+const newestFirst = (entries) => [...entries].sort((a, b) => (a.date < b.date ? 1 : -1));
+const clone = (x) => JSON.parse(JSON.stringify(x));
+
+section("makeup: clocks and counters");
+{
+  const now = at(2026, 12, 10);
+  // Six straight weeks of two lifts (deload due) + this week's two, then a makeup per day on top.
+  const weeks = [];
+  for (let k = 0; k < 6; k += 1) {
+    weeks.push(lift("push", new Date(2026, 11, 7 - 7 * k, 12).toISOString()), lift("legs", new Date(2026, 11, 8 - 7 * k, 12).toISOString()));
+  }
+  const base = newestFirst([...weeks, lift("pull", iso(2026, 12, 1))]);
+  const makeup = (d, h) => logged("makeup", iso(2026, 12, d, h), ["bench-db", "pulldown", "rdl"], { ql: null });
+  const withMakeups = newestFirst([...base, makeup(7, 18), makeup(8, 18), makeup(9, 18), makeup(10, 9)]);
+
+  test("pickNextDay: same day, same ages", () => {
+    assert.deepEqual(T.pickNextDay(withMakeups, now, {}), T.pickNextDay(base, now, {}));
+  });
+  test("weekStatus: same counts and state", () => {
+    assert.deepEqual(T.weekStatus(withMakeups, now), T.weekStatus(base, now));
+    assert.equal(T.weekStatus(withMakeups, now).thisWeek, 2);
+  });
+  test("deloadDue: same counter; makeups alone never make a training week", () => {
+    assert.deepEqual(T.deloadDue(withMakeups, {}, now), T.deloadDue(base, {}, now));
+    const only = [makeup(9, 18), makeup(8, 18), makeup(7, 18)];
+    assert.equal(T.deloadDue(only, {}, now).weeks, 0);
+  });
+  test("history made of only makeups still reads as a fresh start", () => {
+    assert.equal(T.pickNextDay([makeup(9, 18)], now, {}).age.push, Infinity);
+  });
+}
+
+section("makeup: feeds exercise history");
+{
+  const idx = [
+    logged("makeup", iso(2026, 12, 9), ["curl-db", "slcurl"]),
+    logged("pull", iso(2026, 12, 8), ["bb-row", "pulldown"]),
+    logged("pull", iso(2026, 12, 2), ["row-cs-bilat", "curl-db"]),
+  ];
+  test("recentEntriesFor returns makeup entries alongside regular ones", () => {
+    assert.deepEqual(T.recentEntriesFor(idx, "curl-db", "pull", "gym").map((e) => e.dayType), ["makeup", "pull"]);
+    assert.deepEqual(T.recentEntriesFor(idx, "slcurl", "legs", "gym").map((e) => e.dayType), ["makeup"]);
+    assert.deepEqual(T.recentEntriesFor(idx, "pulldown", "pull", "gym").map((e) => e.dayType), ["pull"]);
+  });
+}
+
+section("missedExercises");
+{
+  const cfg = T.SEED_CONFIG;
+  const fixture = newestFirst([
+    logged("pull", iso(2026, 12, 2), ["row-cs-bilat", "pulldown", "shrug-db"]),
+    logged("legs", iso(2026, 12, 3, 10), ["squat-hb-paused", "rdl", "stepup-db", "slcurl", "calf-sl-standing"]),
+    logged("pull", iso(2026, 12, 3, 11), ["curl-db", "facepull"]),
+    logged("push", iso(2026, 12, 3, 12), ["pushdown-rope"]),
+    logged("push", iso(2026, 12, 5), ["bench-db", "ohp-db", "incline-db", "lat-raise"]),
+    logged("pull", iso(2026, 12, 8), ["bb-row", "pulldown", "shrug-db"]),
+    logged("legs", iso(2026, 12, 9), ["squat-hb-paused", "rdl", "stepup-db", "calf-sl-standing", "cchair-bent"]),
+  ]);
+  const missed = (idx, now, c = cfg) => T.missedExercises(c, newestFirst(idx), now);
+  const now = at(2026, 12, 10);
+  const PUSH = cfg.days.push.map((e) => e.id);
+
+  test("fixture as of 12-10: pushdown, face pulls, curl, single-leg curl", () => {
+    assert.deepEqual(missed(fixture, now), ["pushdown-rope", "facepull", "curl-db", "slcurl"]);
+  });
+  test("fixture cut off at 12-04: the 12-02 pull lifts aren't missed (nothing is)", () => {
+    const cut = fixture.filter((e) => e.date < iso(2026, 12, 4, 0));
+    assert.deepEqual(missed(cut, at(2026, 12, 4)), []);
+  });
+  test("a makeup clears what it covers", () => {
+    const idx = [...fixture, logged("makeup", iso(2026, 12, 10, 8), ["pushdown-rope", "slcurl"])];
+    assert.deepEqual(missed(idx, now), ["facepull", "curl-db"]);
+  });
+  test("a makeup is never the session being judged", () => {
+    const idx = [logged("push", iso(2026, 12, 8), PUSH), logged("makeup", iso(2026, 12, 9), ["bench-db"])];
+    assert.deepEqual(missed(idx, now), []);
+  });
+  test("same-day split sessions read as one, in either order", () => {
+    const a = ["bench-db"];
+    const b = ["ohp-db", "incline-db", "lat-raise"];
+    for (const [am, pm] of [[a, b], [b, a]]) {
+      const idx = [logged("push", iso(2026, 12, 8, 9), am), logged("push", iso(2026, 12, 8, 18), pm)];
+      assert.deepEqual(missed(idx, now), ["pushdown-rope"]);
+    }
+  });
+  test("next-day top-up of the first slot doesn't put the full session's lifts back", () => {
+    const idx = [logged("push", iso(2026, 12, 7), PUSH.slice(1)), logged("push", iso(2026, 12, 8), ["bench-db"])];
+    assert.deepEqual(missed(idx, now), []);
+  });
+  test("skipping the first slot still flags it", () => {
+    assert.deepEqual(missed([logged("push", iso(2026, 12, 8), PUSH.slice(1))], now), ["bench-db"]);
+  });
+  test("a session cut short after the first lift flags the rest", () => {
+    const idx = [logged("push", iso(2026, 12, 2), PUSH), logged("push", iso(2026, 12, 8), ["bench-db"])];
+    assert.deepEqual(missed(idx, now), PUSH.slice(1));
+  });
+  test("upper: only its own template slots were planned", () => {
+    const idx = [logged("upper", iso(2026, 12, 8), ["bench-db", "ohp-db", "bb-row", "pulldown"])];
+    assert.deepEqual(missed(idx, now), ["incline-db", "shrug-db"]);
+  });
+  test("10-day window: day 10 counts, day 11 doesn't", () => {
+    const idx = [logged("push", iso(2026, 12, 1), PUSH.slice(0, 4))];
+    assert.deepEqual(missed(idx, at(2026, 12, 11)), ["pushdown-rope"]);
+    assert.deepEqual(missed(idx, at(2026, 12, 12)), []);
+  });
+  test("entries without exerciseIds, bodyweight days, runs and empty history flag nothing", () => {
+    assert.deepEqual(missed([], now), []);
+    assert.deepEqual(missed([lift("push", iso(2026, 12, 8)), run(iso(2026, 12, 9))], now), []);
+    assert.deepEqual(missed([logged("push", iso(2026, 12, 8), ["cal-pushup"], { mode: "calisthenics" })], now), []);
+  });
+  test("core is never flagged", () => {
+    const idx = [logged("legs", iso(2026, 12, 9), cfg.days.legs.map((e) => e.id))];
+    assert.deepEqual(missed(idx, now), []);
+  });
+
+  // Gated chains. LEGS_REST = every legs slot except the squat chain.
+  const LEGS_REST = ["rdl", "stepup-db", "slcurl", "calf-sl-standing"];
+  test("gated chain: doing any member satisfies the slot", () => {
+    for (const member of ["squat-hb-paused", "goblet", "legpress"]) {
+      assert.deepEqual(missed([logged("legs", iso(2026, 12, 8), [member, ...LEGS_REST])], now), []);
+    }
+    const pull = ["pulldown", "shrug-db", "facepull", "curl-db"];
+    assert.deepEqual(missed([logged("pull", iso(2026, 12, 8), ["row-cs-bilat", ...pull])], now), []);
+    assert.deepEqual(missed([logged("pull", iso(2026, 12, 8), ["bb-row", ...pull])], now), []);
+  });
+  test("gated chain missed: pre-checks only the member the gates would run", () => {
+    const accepted = clone(cfg);
+    for (const ex of accepted.days.legs) if (ex.gated) ex.gateAccepted = true;
+    const skippedSquat = (...answers) => answers.map((ql, i) =>
+      logged("legs", iso(2026, 12, 8 - i), i === 0 ? LEGS_REST : ["goblet", ...LEGS_REST], { ql }));
+    const ok = "same-or-better";
+    assert.deepEqual(missed(skippedSquat(ok, ok, ok), now, accepted), ["squat-hb-paused"]);
+    assert.deepEqual(missed(skippedSquat(ok, "worse"), now, accepted), ["goblet"]);
+    assert.deepEqual(missed(skippedSquat("worse"), now, accepted), ["legpress"]);
+    assert.deepEqual(missed(skippedSquat(ok, ok, ok), now, cfg), ["legpress"]); // gate open, swap never accepted
+  });
+}
+
+section("makeup: QL condition");
+{
+  const cfg = T.SEED_CONFIG;
+  const all = [...cfg.days.push, ...cfg.days.pull, ...cfg.days.legs, ...cfg.core];
+  const row = (id, sets = [{ weight: 50, reps: 10 }]) => {
+    const ex = all.find((e) => e.id === id);
+    return { exerciseId: id, name: ex.name, gated: !!ex.gated, sets };
+  };
+  const needs = (...rows) => T.needsQlCheck(cfg, "makeup", "gym", rows);
+  test("RDL yes, step-up yes", () => {
+    assert.equal(needs(row("rdl")), true);
+    assert.equal(needs(row("stepup-db")), true);
+  });
+  test("single-leg curl only no, calf raise only no, bicep curl only no", () => {
+    assert.equal(needs(row("slcurl")), false);
+    assert.equal(needs(row("calf-sl-standing")), false);
+    assert.equal(needs(row("slcurl"), row("calf-sl-standing"), row("curl-db")), false);
+    assert.equal(needs(row("curl-db")), false);
+  });
+  test("a gated lift from another day counts (barbell row)", () => {
+    assert.equal(needs(row("bb-row"), row("curl-db")), true);
+    assert.equal(needs(row("row-cs-bilat")), false);
+  });
+  test("picked but not logged doesn't count", () => {
+    assert.equal(needs(row("rdl", []), row("stepup-db", []), row("curl-db")), false);
+  });
+  test("core: the suitcase carry is a legs-day exercise; the ladder rung isn't", () => {
+    assert.equal(needs(row("suitcase-carry")), true);
+    assert.equal(needs(row("cchair-bent")), false);
+  });
+  test("regular days keep the old rule", () => {
+    assert.equal(T.needsQlCheck(cfg, "legs", "gym", [row("slcurl")]), true);
+    assert.equal(T.needsQlCheck(cfg, "pull", "gym", [row("bb-row")]), true);
+    assert.equal(T.needsQlCheck(cfg, "pull", "gym", [row("curl-db")]), false);
+    assert.equal(T.needsQlCheck(cfg, "legs", "calisthenics", []), false);
+  });
+  test("suggestRunKind: a QL-bearing makeup within 24 h means easy; others don't", () => {
+    const now = at(2026, 12, 10, 12);
+    const mk = (d, h, extra) => [logged("makeup", iso(2026, 12, d, h), ["rdl"], extra)];
+    assert.equal(T.suggestRunKind(mk(9, 18, { ql: null }), now).runKind, "easy");
+    assert.equal(T.suggestRunKind(mk(9, 18, { ql: "same-or-better" }), now).runKind, "easy");
+    assert.equal(T.suggestRunKind(mk(9, 18, {}), now).runKind, "sport");
+    assert.equal(T.suggestRunKind(mk(9, 8, { ql: null }), now).runKind, "sport"); // over 24 h ago
+  });
+  test("prompt copy names the makeup", () => {
+    assert.match(T.qlPromptText({ dayType: "makeup", date: iso(2026, 12, 9) }), /^Makeup session Dec 9 — how's the right QL/);
+    assert.match(T.qlPromptText({ dayType: "legs", date: iso(2026, 12, 9) }), /^Legs day Dec 9 —/);
+  });
+}
+
+section("makeup: plan and warm-ups");
+{
+  const cfg = T.SEED_CONFIG;
+  const m = cfg.mobility;
+  const rows = (...ids) => ids.map((exerciseId) => ({ exerciseId }));
+  const ids = (list) => list.map((e) => e.id);
+  test("core choices: active rung + day extras", () => {
+    assert.deepEqual(ids(T.makeupCoreChoices(cfg.core)), ["cchair-bent", "suitcase-carry"]);
+    const grad = clone(cfg.core);
+    grad[0].graduated = true;
+    assert.deepEqual(ids(T.makeupCoreChoices(grad)), ["cchair-straight", "suitcase-carry"]);
+  });
+  test("plan: keeps order, splits lifts from core, adds no core of its own, drops unknown ids", () => {
+    const p = T.makeupPlan(cfg, ["slcurl", "cchair-bent", "curl-db", "gone"]);
+    assert.deepEqual(ids(p.lifts), ["slcurl", "curl-db"]);
+    assert.deepEqual(ids(p.core), ["cchair-bent"]);
+    assert.deepEqual(T.makeupPlan(cfg, ["curl-db"]).core, []);
+  });
+  test("warm-up: general reset + the picked lifts' days, no duplicate names", () => {
+    const days = T.makeupHomeDays(cfg, rows("slcurl", "curl-db"));
+    assert.deepEqual(days, ["pull", "legs"]);
+    const wu = T.warmupItemsFor(m, "makeup", "gym", days);
+    assert.deepEqual(ids(wu.general), ids(m.general));
+    const names = [...wu.general, ...wu.day].map((it) => it.name.toLowerCase());
+    assert.equal(new Set(names).size, names.length);
+    assert.ok(names.includes("jump rope") && names.includes("dead bugs") && !names.includes("push-ups"));
+  });
+  test("core-only makeup: general reset only", () => {
+    const days = T.makeupHomeDays(cfg, rows("cchair-bent"));
+    assert.deepEqual(days, []);
+    assert.deepEqual(T.warmupItemsFor(m, "makeup", "gym", days).day, []);
+  });
+  test("regular days' warm-ups are unchanged by the new argument", () => {
+    assert.deepEqual(T.warmupItemsFor(m, "push", "gym", ["legs"]), T.warmupItemsFor(m, "push", "gym"));
+    assert.ok(T.warmupItemsFor(m, "upper", "gym").day.some((it) => it.id === "wu-l-lats"));
+  });
+}
+
 /* ================= summary ================= */
 
 console.log(`\n${passed} passed, ${failed} failed`);
