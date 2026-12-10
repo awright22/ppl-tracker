@@ -1739,6 +1739,38 @@ section("historyWeeks");
   test("empty history: no weeks", () => assert.deepEqual(T.historyWeeks([], at(2026, 12, 10)), []));
 }
 
+section("sheet backup status");
+{
+  const { syncStatus, isNetworkError } = await import("../src/sync-status.js");
+  const now = at(2026, 12, 10).getTime();
+  const H = 3600 * 1000;
+  const st = (o) => syncStatus({ configured: true, now, lastSyncAt: now - H, ...o });
+  const quiet = (s) => assert.ok(!s.problem && s.bar === "", s.text);
+  test("nothing to do, no bar: synced, syncing, not set up", () => {
+    quiet(st({}));
+    assert.match(st({}).text, /^Synced \d+:\d\d [AP]M$/);
+    assert.match(st({ lastSyncAt: now - 48 * H }).text, /^Synced Dec 8, /);
+    quiet(st({ starting: true, pendingAt: [now - 90 * H], refused: true })); // first try of this launch
+    assert.equal(st({ syncing: true, pendingAt: [now] }).text, "Syncing…");
+    quiet(st({ configured: false, pendingAt: [now - 900 * H], refused: true }));
+    assert.equal(st({ configured: false }).text, "Not set up");
+  });
+  test("changes waiting: quiet for a day, then a problem", () => {
+    quiet(st({ pendingAt: [now - 23 * H], online: false }));
+    assert.equal(st({ pendingAt: [now, now], online: false }).text, "2 changes waiting (offline)");
+    assert.equal(st({ pendingAt: [now] }).text, "1 change waiting");
+    const late = st({ pendingAt: [now, now - 25 * H] });
+    assert.ok(late.problem && /behind/.test(late.bar) && /^2 changes waiting since Dec 9, /.test(late.text), late.text);
+  });
+  test("the sheet refusing changes is a problem at once; a bad connection isn't", () => {
+    const s = st({ refused: true });
+    assert.ok(s.problem && /error/.test(s.bar));
+    assert.ok(st({ refused: true, syncing: true }).problem && st({ pendingAt: [now - 25 * H], syncing: true }).problem); // stays up through retries
+    assert.ok(isNetworkError(new TypeError("Load failed")) && isNetworkError({ name: "AbortError" }));
+    assert.ok(!isNetworkError(new Error("bad token")) && !isNetworkError(new SyntaxError("Unexpected token <")));
+  });
+}
+
 /* ================= summary ================= */
 
 console.log(`\n${passed} passed, ${failed} failed`);

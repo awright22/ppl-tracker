@@ -39,9 +39,10 @@ offline), a wiped or new phone restores everything from it, and you get readable
      login page instead of JSON and sync fails. The token is what gates writes.
 5. Authorize when prompted (the "unverified app" warning is normal for your own
    scripts: Advanced → Go to project → Allow), copy the Web app URL (ends in `/exec`),
-   and paste URL + token into the tracker's sync panel (the ☁︎ strip).
+   and paste URL + token into the tracker's backup panel (Settings → Google Sheet backup).
 
-The strip shows live state: `synced`, `N pending` (offline queue), or an error.
+That Settings row shows live state: `Synced`, `N changes waiting` (offline queue), or an error.
+A bar appears at the top of the app only for an error, or changes unsent for over a day.
 Tap it anytime for **Sync now**, **Export backup**, and **Import**.
 
 ## How syncing behaves

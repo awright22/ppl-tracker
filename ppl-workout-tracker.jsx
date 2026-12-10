@@ -2682,9 +2682,24 @@ export default function App() {
   );
 }
 
+/* Sheet-backup status from the PWA shell ({ text, problem }), kept current.
+   Null where there is no shell (the artifact preview). */
+function useBackupStatus() {
+  const read = () => (typeof window !== "undefined" && window.__pplShell ? window.__pplShell.status() : null);
+  const [status, setStatus] = useState(read);
+  useEffect(() => {
+    const update = () => setStatus(read());
+    update();
+    window.addEventListener("ppl-sync", update);
+    return () => window.removeEventListener("ppl-sync", update);
+  }, []);
+  return status;
+}
+
 /* ---------- tab bar ---------- */
 
 function TabBar({ tab, setTab, hasDraft }) {
+  const backup = useBackupStatus();
   const items = [
     { key: "workout", label: "Workout", icon: Dumbbell },
     { key: "history", label: "History", icon: HistoryIcon },
@@ -2710,6 +2725,9 @@ function TabBar({ tab, setTab, hasDraft }) {
               <span className="text-xs font-medium">{it.label}</span>
               {it.key === "workout" && hasDraft ? (
                 <span className="absolute right-6 top-2 h-2 w-2 rounded-full bg-lime-400" />
+              ) : null}
+              {it.key === "settings" && backup && backup.problem ? (
+                <span role="img" aria-label="backup needs attention" className="absolute right-6 top-2 h-2 w-2 rounded-full bg-red-500" />
               ) : null}
             </button>
           );
@@ -5314,6 +5332,7 @@ function SettingsScreen({ config, saveConfig, themeKey, index, weights, onStartD
   const [day, setDay] = useState("push");
   const [editingId, setEditingId] = useState(null);
   const [armedReset, setArmedReset] = useArmed();
+  const backup = useBackupStatus();
 
   const list =
     mode === "gym"
@@ -5355,6 +5374,19 @@ function SettingsScreen({ config, saveConfig, themeKey, index, weights, onStartD
         <h1 className="text-2xl font-bold">Settings</h1>
         <div className="text-xs text-zinc-500">Edit your exercises — add Phase 2 movements here anytime</div>
       </header>
+
+      {backup && (
+        <button
+          onClick={() => window.__pplShell.open()}
+          className={`flex min-h-14 items-center gap-3 rounded-2xl border border-zinc-800 bg-zinc-900 px-4 py-2 text-left active:bg-zinc-800 ${TRANS}`}
+        >
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-semibold text-zinc-100">Google Sheet backup</span>
+            <span className={`block text-xs ${backup.problem ? "font-semibold text-amber-300" : "text-zinc-500"}`}>{backup.text}</span>
+          </span>
+          <ChevronRight size={18} className="shrink-0 text-zinc-500" />
+        </button>
+      )}
 
       <div className="flex flex-col gap-2">
         <div className="px-1 text-xs font-semibold uppercase tracking-widest text-zinc-500">Appearance</div>

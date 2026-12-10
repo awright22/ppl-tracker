@@ -5,8 +5,11 @@
    - Mirrors config / sessions-index / session:* writes to a Google Sheet
      through a user-deployed Apps Script endpoint: local-first, offline
      queue, pull-and-merge on boot. Drafts stay device-local.
-   - Renders a slim sync strip above the app with a settings panel
-     (connect sheet, sync now, export / import backup). */
+   - Renders the backup panel (connect sheet, sync now, export / import),
+     opened from Settings, and a bar at the top of the app that only shows
+     when there's something to do: an update, or a backup problem. */
+
+import { syncStatus, isNetworkError } from "./sync-status.js";
 
 const PREFIX = "ppl.";
 const META_KEY = "ppl.__meta";     // { [key]: updatedAtMs }
@@ -26,6 +29,8 @@ let meta = readJson(META_KEY, {});
 let queue = readJson(QUEUE_KEY, []);
 let cfg = readJson(CFG_KEY, null);
 let lastError = "";
+let starting = true; // until the first sync attempt of this launch is over
+let refused = false; // lastError came from the sheet, not from a poor connection
 let lastSyncAt = readJson("ppl.__lastSync", 0);
 let flushTimer = null;
 let flushing = false;
@@ -111,6 +116,9 @@ async function api(body, timeoutMs = 20000) {
 // the pending count visibly drain.
 const PUSH_BATCH = 25;
 
+function syncedOk() { lastError = ""; refused = false; }
+function syncFailed(e) { lastError = String((e && e.message) || e); refused = !isNetworkError(e); }
+
 export async function flush() {
   if (!cfg || !cfg.url || flushing || queue.length === 0) { renderStrip(); return; }
   if (typeof navigator !== "undefined" && navigator.onLine === false) { renderStrip(); return; }
@@ -134,9 +142,9 @@ export async function flush() {
     }
     lastSyncAt = Date.now();
     writeJson("ppl.__lastSync", lastSyncAt);
-    lastError = "";
+    syncedOk();
   } catch (e) {
-    lastError = String((e && e.message) || e);
+    syncFailed(e);
   } finally {
     flushing = false;
     renderStrip();
@@ -163,7 +171,7 @@ export async function pullAndMerge() {
   saveMeta();
   lastSyncAt = Date.now();
   writeJson("ppl.__lastSync", lastSyncAt);
-  lastError = "";
+  syncedOk();
   return { merged };
 }
 
@@ -185,7 +193,7 @@ function connect(url, token) {
   let merged = 0;
   return pullAndMerge()
     .then((r) => { merged = (r && r.merged) || 0; })
-    .catch((e) => { lastError = String(e.message || e); })
+    .catch(syncFailed)
     .then(() => flush())
     .then(() => {
       renderStrip();
@@ -305,7 +313,7 @@ function importHistoryMerge(hist) {
   return ids.length;
 }
 
-/* ---------- sync strip + panel UI ---------- */
+/* ---------- top bar + backup panel UI ---------- */
 
 let stripEl = null;
 let panelEl = null;
@@ -346,37 +354,29 @@ async function applyUpdate() {
   location.reload();
 }
 
-function fmtTime(ts) {
-  if (!ts) return "";
-  return new Date(ts).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
-}
+const backupStatus = () => syncStatus({
+  starting,
+  configured: !!(cfg && cfg.url),
+  pendingAt: queue.map((k) => meta[k] || Date.now()),
+  refused,
+  syncing: flushing,
+  online: typeof navigator === "undefined" || navigator.onLine !== false,
+  lastSyncAt,
+});
 
-function stripLabel() {
-  if (!cfg || !cfg.url) return "☁︎  Back up to Google Sheets — tap to set up";
-  if (flushing) return `☁︎  Sheet · syncing…${queue.length > PUSH_BATCH ? ` ${queue.length} left` : ""}`;
-  if (queue.length > 0) {
-    const off = typeof navigator !== "undefined" && navigator.onLine === false;
-    return `☁︎  Sheet · ${queue.length} pending${off ? " (offline)" : ""}`;
-  }
-  if (lastError) return "☁︎  Sheet · sync error — tap for details";
-  return `☁︎  Sheet · synced${lastSyncAt ? " " + fmtTime(lastSyncAt) : ""}`;
-}
-
+/* The bar at the top. With nothing to say it's a blank strip in the page
+   color rather than gone: iOS 26 blurs the top of home-screen apps unless a
+   solid, full-width bar over 10px tall is pinned to the edge. */
 function renderStrip() {
   if (!stripEl) return;
-  if (updateReady) {
-    stripEl.textContent = `⬆︎ Update ready (build ${String(updateReady.hash).slice(0, 7)}) — tap to install`;
-    stripEl.className = "w-full text-center text-xs py-1 border-b cursor-pointer select-none bg-black text-lime-300 border-zinc-800";
-    return;
-  }
-  stripEl.textContent = stripLabel();
-  stripEl.className =
-    "w-full text-center text-xs py-1 border-b cursor-pointer select-none " +
-    (lastError && (!cfg || queue.length === 0)
-      ? "bg-black text-red-400 border-red-900"
-      : queue.length > 0
-        ? "bg-black text-amber-300 border-zinc-800"
-        : "bg-black text-zinc-500 border-zinc-800");
+  const st = backupStatus();
+  const msg = updateReady ? `⬆︎ Update ready (build ${String(updateReady.hash).slice(0, 7)}) — tap to install` : st.bar && `⚠︎ ${st.bar}`;
+  stripEl.textContent = msg;
+  stripEl.className = "w-full bg-black text-center text-xs select-none" + (msg
+    ? ` cursor-pointer border-b border-zinc-800 pb-1 ${updateReady ? "text-lime-300" : "text-amber-300"}`
+    : "");
+  stripEl.style.paddingTop = `calc(env(safe-area-inset-top) + ${msg ? "0.25rem" : "12px"})`;
+  window.dispatchEvent(new Event("ppl-sync")); // the app's Settings row and tab dot
 }
 
 function el(tag, className, text) {
@@ -475,7 +475,7 @@ function buildPanel() {
   checkBtn.onclick = async () => {
     setStatus("Checking…");
     const newer = await checkForUpdate();
-    if (newer) { setStatus(`Newer build ${String(updateReady.hash).slice(0, 7)} available — tap the strip to install.`); panelEl.classList.add("hidden"); }
+    if (newer) { setStatus(`Newer build ${String(updateReady.hash).slice(0, 7)} available — tap the bar at the top to install.`); panelEl.classList.add("hidden"); }
     else setStatus(BUILD ? "You're on the latest build." : "No build info in this environment.");
   };
   buildRow.appendChild(buildInfo);
@@ -500,7 +500,7 @@ function buildPanel() {
   panelEl.addEventListener("click", (e) => { if (e.target === panelEl) panelEl.classList.add("hidden"); });
 
   panelEl.__open = () => {
-    setStatus(lastError ? "Last sync error: " + lastError : (cfg && cfg.url ? "Connected." : "Not connected yet."), !!lastError);
+    setStatus(lastError ? "Last sync error: " + lastError : (cfg && cfg.url ? backupStatus().text : "Not connected yet."), !!lastError);
     panelEl.classList.remove("hidden");
   };
 }
@@ -512,25 +512,22 @@ export async function startShell(mountApp) {
   try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
 
   stripEl = el("div", "", "");
-  // If iOS lets content bleed under the status bar, the strip absorbs that zone.
-  stripEl.style.paddingTop = "calc(env(safe-area-inset-top) + 0.25rem)";
-  // iOS 26 blurs the top of home-screen apps unless a solid, full-width bar is
-  // pinned to the edge. Keep it sticky, opaque and over 10px tall. The app's
-  // own sticky header sits below it, at --strip-h.
+  // Pinned to the top edge, above the app's own sticky header (which sits at --strip-h).
   Object.assign(stripEl.style, { position: "sticky", top: "0", zIndex: "40" });
   const measure = () => document.documentElement.style.setProperty("--strip-h", `${stripEl.offsetHeight}px`);
   if (typeof ResizeObserver !== "undefined") new ResizeObserver(measure).observe(stripEl);
   const root = document.getElementById("root");
   root.parentNode.insertBefore(stripEl, root);
   buildPanel();
-  stripEl.onclick = () => { if (updateReady) applyUpdate(); else panelEl.__open(); };
+  stripEl.onclick = () => { if (updateReady) applyUpdate(); else if (backupStatus().bar) panelEl.__open(); };
   renderStrip();
   checkForUpdate();
   setInterval(checkForUpdate, 3600 * 1000);
 
   if (cfg && cfg.url && navigator.onLine !== false) {
-    try { await pullAndMerge(); } catch (e) { lastError = String(e.message || e); }
+    try { await pullAndMerge(); } catch (e) { syncFailed(e); }
   }
+  starting = false;
   renderStrip();
   mountApp();
 
@@ -543,5 +540,5 @@ export async function startShell(mountApp) {
   }
 }
 
-// Exposed for tests and console debugging.
-export const __shell = { get queue() { return queue; }, get cfg() { return cfg; }, exportBackup, importBackup, pullAndMerge };
+// For the app's Settings screen (status, open), tests and console debugging.
+export const __shell = { status: backupStatus, open: () => panelEl && panelEl.__open(), get queue() { return queue; }, get cfg() { return cfg; }, exportBackup, importBackup, pullAndMerge };
