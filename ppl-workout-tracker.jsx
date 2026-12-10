@@ -1194,6 +1194,34 @@ export function nextOpenExercise(exercises, afterId) {
   return next ? next.exerciseId : null;
 }
 
+/* Rest timers, one per exercise ({ id: exerciseId, until, total, label }), so
+   the two halves of a superset count down side by side. */
+
+// Start (or restart) one exercise's timer. The others keep running, except any
+// that are over or whose exercise is finished or skipped: nothing left to rest for.
+export function startRest(rests, timer, exercises, now = Date.now()) {
+  const waiting = (r) => exercises.some((e) => e.exerciseId === r.id && !e.skipped && e.sets.length < e.targetSets);
+  return [...(rests || []).filter((r) => r.id !== timer.id && r.until > now && waiting(r)), timer];
+}
+
+// Stamp doneAt on timers that just ran out, and drop them 6s later. Counted from
+// when it's noticed, not from `until`: the app may have been in the background.
+// Returns the same list when nothing changed.
+export function settleRests(rests, now = Date.now()) {
+  if (!rests.some((r) => (r.doneAt ? now - r.doneAt >= 6000 : r.until <= now))) return rests;
+  return rests
+    .filter((r) => !r.doneAt || now - r.doneAt < 6000)
+    .map((r) => (!r.doneAt && r.until <= now ? { ...r, doneAt: now } : r));
+}
+
+// Timers saved with a draft that are still running. Drafts from before
+// per-exercise timers hold a single `rest`, named but with no id.
+export function savedRests(draft, now = Date.now()) {
+  const old = draft.rest && (draft.exercises || []).find((e) => String(draft.rest.label).startsWith(e.name));
+  const list = draft.rests || (old ? [{ ...draft.rest, id: old.exerciseId }] : []);
+  return list.filter((r) => r.until > now);
+}
+
 // History grouped into Mon-Sun weeks, keeping the index's newest-first order.
 export function historyWeeks(index, now = new Date()) {
   const thisWeek = weekStartOf(now).getTime();
@@ -1673,33 +1701,30 @@ export default function App() {
   const [starting, setStarting] = useState(false);
   const [justFinished, setJustFinished] = useState(null); // last saved session, for the Health card
   const recordsRef = useRef({}); // { exerciseId: { weight, e1rm, date } } — all-time bests for PR flags
-  const [rest, setRest] = useState(null); // rest timer { until, total, label } — app-level so it survives tab switches
-  const [, restTick] = useState(0);
+  const [rests, setRests] = useState([]); // rest timers, see startRest — app-level so they survive tab switches
+  const [jumpTo, setJumpTo] = useState(null); // exerciseId to open on the logging screen (tapped its timer)
+  const [tick, restTick] = useState(0);
   const audioRef = useRef(null);
-  const chimedRef = useRef(false);
 
+  const resting = rests.length > 0;
   useEffect(() => {
-    if (!rest) return undefined;
+    if (!resting) return undefined;
     const t = setInterval(() => restTick((n) => n + 1), 500);
     return () => clearInterval(t);
-  }, [rest]);
-  const restLeft = rest ? Math.ceil((rest.until - Date.now()) / 1000) : 0;
+  }, [resting]);
   useEffect(() => {
-    if (!rest) { chimedRef.current = false; return undefined; }
-    if (restLeft <= 0 && !chimedRef.current) {
-      chimedRef.current = true;
-      if (!config || !config.ui || config.ui.sound !== false) playChime(audioRef.current);
-      const t = setTimeout(() => setRest(null), 6000);
-      return () => clearTimeout(t);
-    }
-    return undefined;
-  }, [rest, restLeft]);
-  const onSetLogged = useCallback((restObj) => {
+    const next = settleRests(rests);
+    if (next === rests) return;
+    setRests(next);
+    const justDone = next.some((r) => r.doneAt && !rests.some((o) => o.id === r.id && o.doneAt));
+    if (justDone && (!config || !config.ui || config.ui.sound !== false)) playChime(audioRef.current);
+  }, [rests, tick]);
+  const onSetLogged = useCallback((timer) => {
     ensureAudio(audioRef);
-    chimedRef.current = false;
-    setRest(restObj);
+    setRests((list) => startRest(list, timer, draftRef.current ? draftRef.current.exercises : []));
   }, []);
-  const adjustRest = useCallback((d) => setRest((r) => (r ? { ...r, until: Math.max(Date.now(), r.until + d * 1000) } : r)), []);
+  const adjustRest = useCallback((id, d) => setRests((list) => list.map((r) => (r.id === id ? { ...r, until: Math.max(Date.now(), r.until + d * 1000) } : r))), []);
+  const endRest = useCallback((id) => setRests((list) => list.filter((r) => r.id !== id)), []);
 
   // Keep the screen awake during an active workout (toggleable) so the rest
   // timer stays visible on the bench — the PWA substitute for lock-screen timers.
@@ -1889,7 +1914,7 @@ export default function App() {
       if (dr && Array.isArray(dr.exercises)) {
         draftRef.current = dr;
         setDraftState(dr);
-        if (dr.rest && dr.rest.until > Date.now()) setRest(dr.rest); // resume a running rest timer
+        setRests(savedRests(dr)); // resume running rest timers
         pushToast("Resumed in-progress workout");
       }
       if (qlPick.prompt) setQlPrompt(qlPick.prompt);
@@ -1964,7 +1989,7 @@ export default function App() {
       for (let bump = 2; index.some((e) => e.id === id); bump += 1) id = `${makeSessionId(now)}-${bump}`;
       const d = { id, date: now.toISOString(), dayType, mode, exercises, warmupDone: {}, coreDone: {}, hold: mode === "gym" ? !!hold : false };
       setJustFinished(null);
-      setRest(null);
+      setRests([]);
       setDraft(d, "now");
       setTab("workout");
     } finally {
@@ -1974,7 +1999,7 @@ export default function App() {
 
   const discardDraft = useCallback(() => {
     setDraft(null);
-    setRest(null);
+    setRests([]);
     store.remove("draft");
     pushToast("Workout discarded");
   }, [pushToast, setDraft]);
@@ -2174,7 +2199,7 @@ export default function App() {
       });
     }
     setDraft(null);
-    setRest(null);
+    setRests([]);
     store.remove("draft");
     setJustFinished(session);
     pushToast(`${dayPhrase(d.dayType)} saved${d.hold ? " — hold, working weights unchanged" : ""} — ${entry.setCount} sets`, { tone: "success" });
@@ -2196,7 +2221,7 @@ export default function App() {
       finishWorkout({ endAt: touched });
     } else {
       setDraft(null);
-      setRest(null);
+      setRests([]);
       store.remove("draft");
       pushToast("Discarded an empty workout left open for 3+ hours");
     }
@@ -2297,7 +2322,7 @@ export default function App() {
     for (const c of session.core || []) if (c.done) coreDone[c.id] = c.done;
     const d = { id: session.id, date: session.date, liftStart: session.liftStart, dayType, mode, exercises, warmupDone, coreDone, hold: !!session.hold };
     setJustFinished(null);
-    setRest(null);
+    setRests([]);
     setDraft(d, "now");
     setTab("workout");
     pushToast(`Reopened ${DAY_LABEL[dayType] || dayType} · ${shortDate(session.date)} — finish again when done`);
@@ -2553,7 +2578,9 @@ export default function App() {
               config={config}
               pushToast={pushToast}
               onSetLogged={onSetLogged}
-              restActive={!!rest}
+              restCount={rests.length}
+              jumpTo={jumpTo}
+              onJumped={() => setJumpTo(null)}
             />
           ) : (
             <HomeScreen
@@ -2612,30 +2639,39 @@ export default function App() {
 
       <TabBar tab={tab} setTab={setTab} hasDraft={!!draft} />
 
-      {rest && draft && (
+      {resting && draft && (
         <div className="fixed inset-x-0 z-30" style={{ bottom: "calc(4rem + env(safe-area-inset-bottom))" }}>
           <div className="mx-auto max-w-md px-4 pb-2">
-            <div className={`flex items-center gap-2 rounded-2xl border px-3 py-2 shadow-lg ${TRANS} ${
-              restLeft <= 0 ? "border-lime-400 bg-lime-400" : "border-zinc-700 bg-zinc-900"
-            }`}>
-              {restLeft <= 0 ? (
-                <div className="flex-1 pl-1 text-base font-bold text-black">Rest done — go</div>
-              ) : (
-                <>
-                  <div className="min-w-0 flex-1 pl-1">
-                    <div className="truncate text-xs text-zinc-500">Rest · {rest.label}</div>
-                    <div className="text-2xl font-bold leading-none tabular-nums text-zinc-50">{fmtClock(restLeft)}</div>
+            <div className="flex flex-col divide-y divide-zinc-800 overflow-hidden rounded-2xl border border-zinc-700 bg-zinc-900 shadow-lg">
+              {[...rests].sort((a, b) => a.until - b.until).map((r) => {
+                const left = Math.ceil((r.until - Date.now()) / 1000);
+                return (
+                  <div key={r.id} className={`flex items-center gap-2 px-3 py-1.5 ${TRANS} ${left <= 0 ? "bg-lime-400" : ""}`}>
+                    <button aria-label={`open ${r.label}`} onClick={() => { setTab("workout"); setJumpTo(r.id); }} className="h-11 min-w-0 flex-1 pl-1 text-left">
+                      {left <= 0 ? (
+                        <div className="truncate text-sm font-bold text-black">Rest done · {r.label}</div>
+                      ) : (
+                        <>
+                          <div className="truncate text-xs text-zinc-500">Rest · {r.label}</div>
+                          <div className="text-2xl font-bold leading-none tabular-nums text-zinc-50">{fmtClock(left)}</div>
+                        </>
+                      )}
+                    </button>
+                    {left > 0 && (
+                      <>
+                        <button onClick={() => adjustRest(r.id, -15)} className="h-11 w-11 shrink-0 rounded-xl bg-zinc-800 text-xs font-bold text-zinc-200 active:bg-zinc-700">−15</button>
+                        <button onClick={() => adjustRest(r.id, 15)} className="h-11 w-11 shrink-0 rounded-xl bg-zinc-800 text-xs font-bold text-zinc-200 active:bg-zinc-700">+15</button>
+                      </>
+                    )}
+                    <button
+                      onClick={() => endRest(r.id)}
+                      className={`h-11 shrink-0 rounded-xl px-3 text-xs font-bold ${left <= 0 ? "bg-zinc-900 text-lime-300" : "bg-zinc-800 text-zinc-200 active:bg-zinc-700"}`}
+                    >
+                      {left <= 0 ? "Dismiss" : "Skip"}
+                    </button>
                   </div>
-                  <button onClick={() => adjustRest(-15)} className="h-11 w-11 shrink-0 rounded-xl bg-zinc-800 text-xs font-bold text-zinc-200 active:bg-zinc-700">−15</button>
-                  <button onClick={() => adjustRest(15)} className="h-11 w-11 shrink-0 rounded-xl bg-zinc-800 text-xs font-bold text-zinc-200 active:bg-zinc-700">+15</button>
-                </>
-              )}
-              <button
-                onClick={() => setRest(null)}
-                className={`h-11 shrink-0 rounded-xl px-3 text-xs font-bold ${restLeft <= 0 ? "bg-zinc-900 text-lime-300" : "bg-zinc-800 text-zinc-200 active:bg-zinc-700"}`}
-              >
-                {restLeft <= 0 ? "Dismiss" : "Skip"}
-              </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -3074,7 +3110,7 @@ function MakeupPicker({ config, index, missed, hold, setHold, starting, onStart,
 
 /* ---------- logging ---------- */
 
-function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAcceptGate, onAdvanceRung, config, pushToast, onSetLogged, restActive }) {
+function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAcceptGate, onAdvanceRung, config, pushToast, onSetLogged, restCount, jumpTo, onJumped }) {
   const mobility = config.mobility;
   const isMakeup = draft.dayType === "makeup";
   const [armedDiscard, setArmedDiscard] = useArmed();
@@ -3088,11 +3124,16 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
     ? openPick
     : nextOpenExercise(draft.exercises, openPick);
   const openSets = ((draft.exercises.find((e) => e.exerciseId === openId) || {}).sets || []).length; // logging grows the card under the rest timer
+  useEffect(() => {
+    if (!jumpTo) return;
+    setOpenPick(jumpTo);
+    onJumped();
+  }, [jumpTo]);
   useEffect(() => { window.scrollTo(0, 0); }, []); // don't inherit the last screen's scroll position
   useEffect(() => {
     const el = openId && document.getElementById(`ex-${openId}`);
     if (el) el.scrollIntoView({ block: "nearest" });
-  }, [openId, openSets]);
+  }, [openId, openSets, restCount]);
   const active = draft.exercises.filter((e) => !e.skipped);
   const plannedSets = active.reduce((n, e) => n + (isMakeup || !e.coreSlot ? Number(e.targetSets) || 0 : 0), 0);
   const allLogged = active.length > 0 && active.every((e) => e.sets.length >= e.targetSets);
@@ -3140,6 +3181,7 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
           mode={draft.mode}
           open={ex.exerciseId === openId}
           cold={cold[ex.exerciseId]}
+          restCount={restCount}
           onOpen={setOpenPick}
           onAllSets={(id) => setOpenPick(nextOpenExercise(draft.exercises, id))}
           mutateDraft={mutateDraft}
@@ -3331,7 +3373,7 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
       >
         {armedDiscard ? "Tap again to discard workout" : "Discard workout"}
       </button>
-      {restActive && <div className="h-16" />}
+      {restCount > 0 && <div style={{ height: `${restCount * 4}rem` }} />}
     </div>
   );
 }
@@ -3500,7 +3542,7 @@ function patchExercise(draft, idx, patch) {
 // One row of the workout: a summary line when closed, the logging controls when
 // open. Stays mounted either way, so ramp-set ticks survive closing it.
 // `cold` (makeup only): warm-up sets this lift doesn't normally need — see coldLifts.
-function ExerciseCard({ ex, idx, count, mode, open, cold, onOpen, onAllSets, mutateDraft, onSetLogged, onAcceptGate, onAdvanceRung, pushToast }) {
+function ExerciseCard({ ex, idx, count, mode, open, cold, restCount, onOpen, onAllSets, mutateDraft, onSetLogged, onAcceptGate, onAdvanceRung, pushToast }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(!!ex.note);
   const [warmupDone, setWarmupDone] = useState({});
@@ -3513,6 +3555,7 @@ function ExerciseCard({ ex, idx, count, mode, open, cold, onOpen, onAllSets, mut
   const setPending = (patch) => mutateDraft((d) => patchExercise(d, idx, { pending: { ...d.exercises[idx].pending, ...patch } }));
 
   const logSet = () => {
+    const timer = { id: ex.exerciseId, until: Date.now() + (ex.restSec || 90) * 1000, total: ex.restSec || 90, label: ex.name };
     mutateDraft((d) => {
       const cur = d.exercises[idx];
       const p = cur.pending;
@@ -3520,11 +3563,11 @@ function ExerciseCard({ ex, idx, count, mode, open, cold, onOpen, onAllSets, mut
       if (mode === "gym") set.weight = Number(p.weight) || 0;
       if (cur.unilateral) { set.repsL = Number(p.repsL) || 0; set.repsR = Number(p.repsR) || 0; }
       else set.reps = Number(p.reps) || 0;
-      const restObj = { until: Date.now() + (cur.restSec || 90) * 1000, total: cur.restSec || 90, label: cur.name };
       // First set of the session marks where warm-up ends (Health calorie split).
-      return { ...patchExercise(d, idx, { sets: [...cur.sets, set] }), rest: restObj, liftStart: d.liftStart || new Date().toISOString() };
-    }, "now"); // checkpoint the draft (sets + running rest timer) on every logged set
-    if (onSetLogged) onSetLogged({ until: Date.now() + (ex.restSec || 90) * 1000, total: ex.restSec || 90, label: ex.name });
+      const next = patchExercise(d, idx, { sets: [...cur.sets, set] });
+      return { ...next, rests: startRest(savedRests(d), timer, next.exercises), rest: undefined, liftStart: d.liftStart || new Date().toISOString() };
+    }, "now"); // checkpoint the draft (sets + running rest timers) on every logged set
+    if (onSetLogged) onSetLogged(timer);
     if (ex.sets.length + 1 === ex.targetSets) onAllSets(ex.exerciseId); // last planned set: open the next exercise
   };
 
@@ -3537,7 +3580,7 @@ function ExerciseCard({ ex, idx, count, mode, open, cold, onOpen, onAllSets, mut
       const checked = !w[key];
       if (checked && onSetLogged) {
         const warmupRestSec = Math.max(20, Math.min(60, Math.round((ex.restSec || 90) / 2)));
-        onSetLogged({ until: Date.now() + warmupRestSec * 1000, total: warmupRestSec, label: `${ex.name} warm-up` });
+        onSetLogged({ id: ex.exerciseId, until: Date.now() + warmupRestSec * 1000, total: warmupRestSec, label: `${ex.name} warm-up` });
       }
       return { ...w, [key]: checked };
     });
@@ -3646,7 +3689,7 @@ function ExerciseCard({ ex, idx, count, mode, open, cold, onOpen, onAllSets, mut
   const chipBase = "inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-bold";
 
   return (
-    <section id={`ex-${ex.exerciseId}`} className="p-4" style={{ scrollMarginTop: "6rem", scrollMarginBottom: "10rem" }}>
+    <section id={`ex-${ex.exerciseId}`} className="p-4" style={{ scrollMarginTop: "6rem", scrollMarginBottom: `${6 + 4 * Math.max(1, restCount)}rem` }}>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <h2 className="text-lg font-bold leading-tight text-zinc-100">{ex.name}</h2>
