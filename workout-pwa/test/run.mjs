@@ -1681,6 +1681,42 @@ section("nextOpenExercise");
   });
 }
 
+section("rest timers");
+{
+  const t = (id, until, extra = {}) => ({ id, until, total: 90, label: id, ...extra });
+  const ex = (exerciseId, n, extra = {}) => ({ exerciseId, name: exerciseId, sets: Array(n).fill({}), targetSets: 3, skipped: false, ...extra });
+  test("superset: logging one leaves the other's timer running", () => {
+    const got = T.startRest([t("pushdown", 5000)], t("facepull", 9000), [ex("pushdown", 1), ex("facepull", 1)], 1000);
+    assert.deepEqual(got.map((r) => [r.id, r.until]), [["pushdown", 5000], ["facepull", 9000]]);
+  });
+  test("another set of the same exercise restarts only its own", () => {
+    const got = T.startRest([t("a", 5000), t("b", 6000)], t("a", 9000), [ex("a", 2), ex("b", 1)], 1000);
+    assert.deepEqual(got.map((r) => [r.id, r.until]), [["b", 6000], ["a", 9000]]);
+  });
+  test("others that are over, finished, skipped or gone are dropped; the new one always starts", () => {
+    const list = [t("over", 900), t("finished", 5000), t("skipped", 5000), t("gone", 5000)];
+    const got = T.startRest(list, t("a", 9000), [ex("over", 1), ex("finished", 3), ex("skipped", 1, { skipped: true }), ex("a", 3)], 1000);
+    assert.deepEqual(got.map((r) => r.id), ["a"]);
+    assert.deepEqual(T.startRest(undefined, t("a", 9000), [], 1000).map((r) => r.id), ["a"]);
+  });
+  test("settle: each timer ends on its own, shows for 6s from when it's noticed", () => {
+    const a = [t("a", 5000), t("b", 60000)];
+    assert.equal(T.settleRests(a, 4000), a); // unchanged: same list
+    const b = T.settleRests(a, 50000); // noticed 45s late: app was in the background
+    assert.deepEqual(b.map((r) => r.doneAt), [50000, undefined]);
+    assert.equal(T.settleRests(b, 55999), b);
+    assert.deepEqual(T.settleRests(b, 56000).map((r) => r.id), ["b"]);
+    const none = [];
+    assert.equal(T.settleRests(none, 0), none);
+  });
+  test("saved timers: running ones resume; an older draft's single timer finds its exercise", () => {
+    assert.deepEqual(T.savedRests({ rests: [t("a", 900), t("b", 5000)] }, 1000).map((r) => r.id), ["b"]);
+    const old = { rest: { until: 5000, total: 90, label: "Face Pulls warm-up" }, exercises: [{ exerciseId: "facepull", name: "Face Pulls" }] };
+    assert.deepEqual(T.savedRests(old, 1000).map((r) => r.id), ["facepull"]);
+    assert.deepEqual(T.savedRests({ exercises: [] }, 1000), []);
+  });
+}
+
 section("historyWeeks");
 {
   const idx = [
