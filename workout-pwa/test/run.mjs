@@ -1595,6 +1595,56 @@ section("makeup: plan and warm-ups");
   });
 }
 
+/* ================= redesigned screens ================= */
+
+section("nextOpenExercise");
+{
+  const ex = (exerciseId, n, extra = {}) => ({ exerciseId, sets: Array(n).fill({}), targetSets: 3, skipped: false, ...extra });
+  test("fresh session: first lift; skipped rows passed over", () => {
+    assert.equal(T.nextOpenExercise([ex("a", 0), ex("b", 0)]), "a");
+    assert.equal(T.nextOpenExercise([ex("a", 0, { skipped: true }), ex("b", 0)]), "b");
+  });
+  test("reload: the exercise under way wins over an untouched earlier one", () => {
+    assert.equal(T.nextOpenExercise([ex("a", 0), ex("b", 2), ex("c", 0)]), "b");
+    assert.equal(T.nextOpenExercise([ex("a", 3), ex("b", 0)]), "b");
+  });
+  test("after finishing one: the next down, then back to any left behind", () => {
+    assert.equal(T.nextOpenExercise([ex("a", 0), ex("b", 2), ex("c", 0)], "b"), "c");
+    assert.equal(T.nextOpenExercise([ex("a", 0), ex("b", 3), ex("c", 2)], "c"), "a");
+  });
+  test("core comes after every lift, wherever it sits in the list", () => {
+    assert.equal(T.nextOpenExercise([ex("core", 0, { coreSlot: true }), ex("a", 0)]), "a");
+    assert.equal(T.nextOpenExercise([ex("core", 0, { coreSlot: true }), ex("a", 2)], "a"), "core");
+  });
+  test("everything done: null", () => {
+    assert.equal(T.nextOpenExercise([ex("a", 3), ex("b", 2)], "b"), null);
+    assert.equal(T.nextOpenExercise([ex("a", 3), ex("b", 4)]), null);
+    assert.equal(T.nextOpenExercise([]), null);
+  });
+}
+
+section("historyWeeks");
+{
+  const idx = [
+    lift("makeup", iso(2026, 12, 10)),
+    lift("pull", iso(2026, 12, 8)),
+    lift("legs", iso(2026, 12, 7)), // Monday
+    run(iso(2026, 12, 6)), // Sunday: the week before
+    lift("push", iso(2026, 12, 1)),
+    { id: "e", date: iso(2025, 12, 31), dayType: "event", mode: "event" },
+    lift("push", iso(2025, 12, 20)),
+  ];
+  const w = T.historyWeeks(idx, at(2026, 12, 10));
+  test("Mon-Sun groups, newest first, nothing lost", () => {
+    assert.deepEqual(w.map((x) => x.title), ["This week", "Nov 30 – Dec 6", "Dec 29 – Jan 4", "Dec 15 – Dec 21, 2025"]);
+    assert.deepEqual(w.flatMap((x) => x.entries), idx);
+  });
+  test("counts: makeups apart from lifts; runs and events named", () => {
+    assert.deepEqual(w.map((x) => x.count), ["2 lifts, 1 makeup", "1 lift, 1 run", "1 event", "1 lift"]);
+  });
+  test("empty history: no weeks", () => assert.deepEqual(T.historyWeeks([], at(2026, 12, 10)), []));
+}
+
 /* ================= summary ================= */
 
 console.log(`\n${passed} passed, ${failed} failed`);

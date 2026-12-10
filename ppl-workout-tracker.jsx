@@ -6,7 +6,7 @@ import {
   Dumbbell, History as HistoryIcon, TrendingUp, Settings as SettingsIcon,
   Plus, Minus, X, Check, ChevronLeft, ChevronDown, ChevronUp, MoreVertical,
   Trash2, Pencil, Ban, RotateCcw, AlertTriangle, Loader2, ArrowUp, ArrowDown,
-  Heart, Flame, ChevronRight, Shield, Scale, Footprints, ListChecks,
+  Heart, Flame, ChevronRight, Shield, Scale,
 } from "lucide-react";
 
 /* ============================================================
@@ -1101,6 +1101,46 @@ export function missedExercises(config, index, now = new Date()) {
   return missed;
 }
 
+/* ---------- screen helpers (exported for tests) ---------- */
+
+/* Which exercise the logging screen opens: lifts first, then core, passing
+   over skipped and finished ones. With no afterId (screen just opened), one
+   already under way wins. After finishing afterId, the next one down the list,
+   wrapping back to any left behind. Null when everything is done. */
+export function nextOpenExercise(exercises, afterId) {
+  const order = [...exercises.filter((e) => !e.coreSlot), ...exercises.filter((e) => e.coreSlot)];
+  const todo = (e) => !e.skipped && e.exerciseId !== afterId && e.sets.length < e.targetSets;
+  const from = order.findIndex((e) => e.exerciseId === afterId) + 1;
+  const next = (!afterId && order.find((e) => todo(e) && e.sets.length > 0)) || order.slice(from).find(todo) || order.find(todo);
+  return next ? next.exerciseId : null;
+}
+
+// History grouped into Mon-Sun weeks, keeping the index's newest-first order.
+export function historyWeeks(index, now = new Date()) {
+  const thisWeek = weekStartOf(now).getTime();
+  const weeks = [];
+  for (const e of index) {
+    const start = weekStartOf(new Date(e.date));
+    const key = String(start.getTime());
+    let w = weeks[weeks.length - 1];
+    if (!w || w.key !== key) {
+      const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6);
+      const year = end.getFullYear() === now.getFullYear() ? "" : `, ${end.getFullYear()}`;
+      w = { key, title: start.getTime() === thisWeek ? "This week" : `${shortDate(start)} – ${shortDate(end)}${year}`, entries: [] };
+      weeks.push(w);
+    }
+    w.entries.push(e);
+  }
+  for (const w of weeks) {
+    const n = (fn, one) => { const c = w.entries.filter(fn).length; return c > 0 ? `${c} ${one}${c === 1 ? "" : "s"}` : null; };
+    w.count = [
+      n(isSplitSession, "lift"), n((e) => e.dayType === "makeup", "makeup"),
+      n((e) => e.mode === "run", "run"), n((e) => e.mode === "event", "event"),
+    ].filter(Boolean).join(", ");
+  }
+  return weeks;
+}
+
 // One-line explanation for the home screen.
 export function nextDayReason(pick) {
   if (pick.reason !== "stale") return "Next in rotation";
@@ -1469,7 +1509,8 @@ function Seg({ options, value, onChange }) {
 }
 
 // Stepper with tap-to-type on the number. Touch targets are 48px.
-function Stepper({ value, onChange, step = 1, min = 0, max = 9999, unit, small }) {
+// `wide` fills its container, for two steppers side by side.
+function Stepper({ value, onChange, step = 1, min = 0, max = 9999, unit, small, wide }) {
   const [editing, setEditing] = useState(false);
   const [txt, setTxt] = useState("");
   const commit = () => {
@@ -1477,9 +1518,11 @@ function Stepper({ value, onChange, step = 1, min = 0, max = 9999, unit, small }
     const n = parseFloat(txt.replace(",", "."));
     if (!Number.isNaN(n)) onChange(Math.min(max, Math.max(min, round2(n))));
   };
-  const btn = `${small ? "h-11 w-11" : "h-12 w-12"} shrink-0 rounded-xl bg-zinc-800 text-zinc-200 flex items-center justify-center active:bg-zinc-700 ${TRANS}`;
+  const len = fmtW(value).length;
+  const size = small ? "text-xl" : wide && len > 4 ? "text-base" : wide && len > 3 ? "text-xl" : "text-2xl";
+  const btn = `${small ? "h-11 w-11" : wide ? "h-12 w-11" : "h-12 w-12"} shrink-0 rounded-xl bg-zinc-800 text-zinc-200 flex items-center justify-center active:bg-zinc-700 ${TRANS}`;
   return (
-    <div className="flex items-center gap-1">
+    <div className={`flex items-center gap-1 ${wide ? "w-full" : ""}`}>
       <button aria-label="decrease" className={btn} onClick={() => onChange(Math.max(min, round2((Number(value) || 0) - step)))}>
         <Minus size={20} />
       </button>
@@ -1491,11 +1534,11 @@ function Stepper({ value, onChange, step = 1, min = 0, max = 9999, unit, small }
           onChange={(e) => setTxt(e.target.value)}
           onBlur={commit}
           onKeyDown={(e) => { if (e.key === "Enter") commit(); }}
-          className="h-12 w-20 rounded-xl border border-lime-400 bg-zinc-950 text-center text-lg font-bold text-zinc-50 outline-none"
+          className={`h-12 ${wide ? "w-0 min-w-0 flex-1" : "w-20"} rounded-xl border border-lime-400 bg-zinc-950 text-center text-lg font-bold text-zinc-50 outline-none`}
         />
       ) : (
-        <button onClick={() => { setTxt(String(value ?? "")); setEditing(true); }} className="h-12 w-20 text-center">
-          <span className={`${small ? "text-xl" : "text-2xl"} font-bold tabular-nums text-zinc-50`}>{fmtW(value)}</span>
+        <button onClick={() => { setTxt(String(value ?? "")); setEditing(true); }} className={`h-12 ${wide ? "min-w-0 flex-1" : "w-20"} text-center`}>
+          <span className={`${size} font-bold tabular-nums text-zinc-50`}>{fmtW(value)}</span>
           {unit ? <span className="ml-1 text-xs text-zinc-500">{unit}</span> : null}
         </button>
       )}
@@ -2420,6 +2463,7 @@ export default function App() {
         {tab === "workout" && (
           draft ? (
             <LoggingScreen
+              key={draft.id}
               draft={draft}
               index={index}
               mutateDraft={mutateDraft}
@@ -2617,7 +2661,6 @@ export function runSuggestion(index, nextDay, now = new Date()) {
 }
 
 function HomeScreen({ config, saveConfig, index, mode, setMode, onStart, starting, qlPrompt, answerQl, justFinished, dismissJustFinished, weights, pushToast, onRun, onLogEvent, onStartDeload }) {
-  const [armedDay, setArmedDay] = useState(null);
   // Off by default, per session — a CNS-limited day, not a standing setting.
   const [hold, setHold] = useState(false);
   const startDay = (day) => onStart(day, mode, hold);
@@ -2628,52 +2671,69 @@ function HomeScreen({ config, saveConfig, index, mode, setMode, onStart, startin
   // events sit outside the clocks.
   const pick = pickNextDay(index, new Date(), config && config.rules);
   const nextDay = pick.day;
-  const dayCountLabel = (day) => {
-    const n = pick.age[day];
-    if (n === Infinity) return "· never";
-    if (n === 0) return "· today";
-    return `· day ${n}`;
-  };
-  useEffect(() => {
-    if (!armedDay) return undefined;
-    const t = setTimeout(() => setArmedDay(null), 2600);
-    return () => clearTimeout(t);
-  }, [armedDay]);
-
-  const lastFor = (day) => index.find((e) => e.dayType === day && e.mode === mode);
+  const [runOpen, setRunOpen] = useState(false);
+  useEffect(() => { window.scrollTo(0, 0); }, []);
+  const now = new Date();
+  const ws = weekStatus(index, now);
+  const dl = deloadDue(index, config.rules, now);
+  const ui = config.ui || {};
+  const dismiss = (key) => saveConfig({ ...config, ui: { ...ui, [key]: Date.now() } });
+  const showSplit = ws.weeksUnder3 >= 2 && Date.now() - (ui.splitCheckDismissedAt || 0) > 7 * 86400000;
+  const showDeload = dl.due && (ui.deloadDismissedAt || 0) < weekStartOf(now).getTime();
+  const agoLabel = (n) => (n === Infinity ? "Never logged" : n === 0 ? "Today" : n === 1 ? "1 day ago" : `${n} days ago`);
+  // Only the lifts the QL gates would run today, not both halves of a gated slot.
+  const upNextLifts = applyGateSlots(
+    sessionPlan(config, nextDay, mode).lifts.map((ex) => ({ ...ex, exerciseId: ex.id, sets: [] })), index, now
+  ).filter((ex) => !ex.skipped).map((ex) => ex.name);
+  const sinceUpNext = pick.age[nextDay]; // undefined for upper, which is only ever suggested as stale
+  const upNextWhy = pick.reason === "stale"
+    ? nextDayReason(pick)
+    : sinceUpNext === Infinity ? "never logged" : sinceUpNext === 0 ? "done today" : `${sinceUpNext} day${sinceUpNext === 1 ? "" : "s"} since your last`;
+  const runChip = runSuggestion(index, nextDay);
+  const lastRun = index.find((e) => e.dayType === "run");
+  const rowBtn = `flex min-h-13 w-full items-center gap-2.5 py-2 pl-4 pr-3 text-left active:bg-zinc-800 ${TRANS} ${starting ? "opacity-60" : ""}`;
+  const homeRow = (name, note, tone, onClick, open) => (
+    <button key={name} disabled={starting} onClick={onClick} aria-expanded={open} className={rowBtn}>
+      <span className="w-18 shrink-0 text-base font-bold">{name}</span>
+      <span className={`min-w-0 flex-1 text-sm ${tone}`}>{note}</span>
+      {open === undefined
+        ? <ChevronRight size={18} className="shrink-0 text-zinc-500" />
+        : <ChevronDown size={18} className={`shrink-0 text-zinc-500 ${open ? "rotate-180" : ""}`} />}
+    </button>
+  );
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
       <header className="pt-2">
-        <div className="text-xs font-semibold uppercase tracking-widest text-lime-400">PPL Tracker</div>
-        <h1 className="text-2xl font-bold">{new Date().toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</h1>
+        <h1 className="text-2xl font-bold">{now.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric" })}</h1>
+        <div className="text-xs tabular-nums text-zinc-500">
+          <span className={`font-semibold ${ws.state === "ok" ? "text-lime-300" : ws.state === "floor" ? "text-amber-300" : "text-red-300"}`}>
+            {ws.thisWeek} lift{ws.thisWeek === 1 ? "" : "s"} this week
+          </span>
+          {" "}· last 4: {ws.last4.join("/")} · QL streak {qlStreak(index)}
+        </div>
       </header>
 
       {qlPrompt && (
-        <div className="rounded-2xl border border-amber-400/40 bg-zinc-900 p-4">
-          <div className="flex items-start gap-3">
-            <AlertTriangle size={18} className="mt-1 shrink-0 text-amber-400" />
-            <div className="flex-1">
-              <div className="text-sm font-semibold text-zinc-100">
-                {qlPromptText(qlPrompt)}
-              </div>
-              <div className="mt-3 flex gap-2">
-                <button
-                  onClick={() => answerQl(qlPrompt.id, "same-or-better")}
-                  className={`h-11 flex-1 rounded-xl bg-zinc-800 text-sm font-semibold text-lime-300 active:bg-zinc-700 ${TRANS}`}
-                >
-                  Same or better
-                </button>
-                <button
-                  onClick={() => answerQl(qlPrompt.id, "worse")}
-                  className={`h-11 flex-1 rounded-xl bg-zinc-800 text-sm font-semibold text-red-300 active:bg-zinc-700 ${TRANS}`}
-                >
-                  Worse
-                </button>
-              </div>
-            </div>
-            <button aria-label="dismiss" onClick={() => answerQl(qlPrompt.id, "dismissed")} className="flex h-11 w-11 shrink-0 items-center justify-center text-zinc-500">
+        <div className="rounded-2xl border border-amber-400/40 bg-zinc-900 pb-3 pl-4 pr-3 pt-1">
+          <div className="flex items-center gap-2">
+            <div className="flex-1 text-sm font-semibold text-zinc-100">{qlPromptText(qlPrompt)}</div>
+            <button aria-label="dismiss" onClick={() => answerQl(qlPrompt.id, "dismissed")} className="-mr-2 flex h-11 w-11 shrink-0 items-center justify-center text-zinc-500">
               <X size={18} />
+            </button>
+          </div>
+          <div className="flex gap-2">
+            <button
+              onClick={() => answerQl(qlPrompt.id, "same-or-better")}
+              className={`h-11 flex-1 rounded-xl bg-zinc-800 text-sm font-semibold text-lime-300 active:bg-zinc-700 ${TRANS}`}
+            >
+              Same or better
+            </button>
+            <button
+              onClick={() => answerQl(qlPrompt.id, "worse")}
+              className={`h-11 flex-1 rounded-xl bg-zinc-800 text-sm font-semibold text-red-300 active:bg-zinc-700 ${TRANS}`}
+            >
+              Worse
             </button>
           </div>
         </div>
@@ -2701,217 +2761,95 @@ function HomeScreen({ config, saveConfig, index, mode, setMode, onStart, startin
         </div>
       )}
 
-      {(() => {
-        const ws = weekStatus(index, new Date());
-        const stateColor = ws.state === "ok" ? "text-lime-300" : ws.state === "floor" ? "text-amber-300" : "text-red-300";
-        const dismissedAt = (config && config.ui && config.ui.splitCheckDismissedAt) || 0;
-        const showSplit = ws.weeksUnder3 >= 2 && Date.now() - dismissedAt > 7 * 86400000;
-        return (
-          <>
-            <div className="rounded-2xl border border-zinc-800 bg-zinc-900 px-4 py-3">
-              <div className="flex items-baseline justify-between gap-2">
-                <div className={`text-sm font-bold ${stateColor}`}>
-                  This week: {ws.thisWeek} lift{ws.thisWeek === 1 ? "" : "s"}
-                </div>
-                <div className="text-xs tabular-nums text-zinc-500">last 4 weeks: {ws.last4.join("/")}</div>
-              </div>
-              <div className="mt-1 text-xs tabular-nums text-zinc-500">QL streak: {qlStreak(index)}</div>
-            </div>
-            {showSplit && (
-              <div className="rounded-2xl border border-amber-400/40 bg-zinc-900 p-4">
-                <div className="flex items-start gap-3">
-                  <AlertTriangle size={18} className="mt-1 shrink-0 text-amber-400" />
-                  <div className="flex-1 text-sm leading-relaxed text-zinc-200">
-                    <span className="font-semibold text-amber-300">Split check:</span>{" "}
-                    {ws.weeksUnder3} of the last 4 weeks under the 3-session floor. PPL needs 3/week; consider Upper/Lower.
-                  </div>
-                  <button
-                    aria-label="dismiss split check"
-                    onClick={() => saveConfig({ ...config, ui: { ...(config.ui || {}), splitCheckDismissedAt: Date.now() } })}
-                    className="flex h-11 w-11 shrink-0 items-center justify-center text-zinc-500"
-                  >
-                    <X size={18} />
-                  </button>
-                </div>
-              </div>
-            )}
-          </>
-        );
-      })()}
-
-      {(() => {
-        const dl = deloadDue(index, config && config.rules, new Date());
-        if (dl.active) {
-          return (
-            <div className="rounded-2xl border border-lime-400/40 bg-zinc-900 px-4 py-3 text-sm text-zinc-200">
-              <span className="font-semibold text-lime-300">Deload week</span> — gym sessions pre-set to 2×@90%. Loads
-              resume unchanged next week.
-            </div>
-          );
-        }
-        const dismissedAt = (config && config.ui && config.ui.deloadDismissedAt) || 0;
-        if (!dl.due || dismissedAt >= weekStartOf(new Date()).getTime()) return null;
-        return (
-          <div className="rounded-2xl border border-amber-400/40 bg-zinc-900 p-4">
-            <div className="flex items-start gap-3">
-              <AlertTriangle size={18} className="mt-1 shrink-0 text-amber-400" />
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold text-zinc-100">
-                  Deload week due — {dl.weeks} training weeks since the last one
-                </div>
-                <div className="mt-3">
-                  <button
-                    onClick={onStartDeload}
-                    className={`h-11 w-full rounded-xl bg-lime-400 text-sm font-bold text-black active:bg-lime-300 ${TRANS}`}
-                  >
-                    Start deload week — 2×@90%
-                  </button>
-                </div>
-              </div>
-              <button
-                aria-label="dismiss deload offer"
-                onClick={() => saveConfig({ ...config, ui: { ...(config.ui || {}), deloadDismissedAt: Date.now() } })}
-                className="flex h-11 w-11 shrink-0 items-center justify-center text-zinc-500"
-              >
+      {(showSplit || showDeload || dl.active) && (
+        <div className="flex flex-col divide-y divide-zinc-800 rounded-2xl border border-amber-400/40 bg-zinc-900">
+          {dl.active && <div className="px-4 py-3 text-sm text-zinc-200">Deload week: gym sessions start at 2×@90%</div>}
+          {showDeload && (
+            <div className="flex items-center gap-2 pl-4 pr-1">
+              <div className="min-w-0 flex-1 py-2 text-sm text-zinc-200">Deload due, {dl.weeks} weeks in</div>
+              <button onClick={onStartDeload} className={`h-11 shrink-0 rounded-xl px-3 text-sm font-bold text-lime-300 active:bg-zinc-800 ${TRANS}`}>Start</button>
+              <button aria-label="dismiss deload offer" onClick={() => dismiss("deloadDismissedAt")} className="flex h-11 w-11 shrink-0 items-center justify-center text-zinc-500">
                 <X size={18} />
               </button>
             </div>
-          </div>
-        );
-      })()}
-
-      <Seg
-        value={mode}
-        onChange={setMode}
-        options={[{ value: "gym", label: "Gym" }, { value: "calisthenics", label: "Bodyweight" }]}
-      />
-      {mode === "calisthenics" && (
-        <div className="-mt-2 text-xs text-zinc-500">
-          Travel mode — bodyweight variants of each day. Logs reps only; gym weights stay untouched.
+          )}
+          {showSplit && (
+            <div className="flex items-center gap-2 pl-4 pr-1">
+              <div className="min-w-0 flex-1 py-2 text-sm text-zinc-200">{ws.weeksUnder3} weeks under 3 lifts. Try Upper/Lower?</div>
+              <button aria-label="dismiss split check" onClick={() => dismiss("splitCheckDismissedAt")} className="flex h-11 w-11 shrink-0 items-center justify-center text-zinc-500">
+                <X size={18} />
+              </button>
+            </div>
+          )}
         </div>
       )}
 
-      <div className="flex flex-col gap-3">
-        {nextDay === "upper" && (
-          <button
-            disabled={starting}
-            onClick={() => startDay("upper")}
-            className={`group rounded-2xl border border-lime-400/50 bg-zinc-900 p-5 text-left active:border-lime-400 ${TRANS} ${starting ? "opacity-60" : ""}`}
-          >
-            <div className="flex items-center justify-between">
-              <div>
-                <div className="flex items-center gap-2">
-                  <div className="text-2xl font-bold">Upper</div>
-                  <span className="rounded bg-lime-400 px-1.5 text-xs font-bold text-black">Up next</span>
-                </div>
-                <div className="mt-1 text-xs text-zinc-500">
-                  First 3 push + 3 pull slots in one session — resets both clocks
-                </div>
-                <div className="mt-1 text-xs font-semibold text-amber-300">{nextDayReason(pick)}</div>
-              </div>
-              <div className={`flex h-12 w-12 items-center justify-center rounded-full bg-lime-400 text-black ${TRANS}`}>
-                {starting ? <Loader2 size={22} className="animate-spin motion-reduce:animate-none" /> : <Dumbbell size={22} />}
-              </div>
-            </div>
-          </button>
-        )}
-        {DAY_KEYS.map((day) => {
-          const last = lastFor(day);
-          const armed = armedDay === day;
-          return (
-            <button
-              key={day}
-              disabled={starting}
-              onClick={() => startDay(day)}
-              className={`group rounded-2xl border p-5 text-left ${TRANS} ${
-                armed ? "border-lime-400 bg-zinc-900" : "border-zinc-800 bg-zinc-900 active:border-zinc-600"
-              } ${starting ? "opacity-60" : ""}`}
-            >
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <div className="text-2xl font-bold">{DAY_LABEL[day]}</div>
-                    <span className="text-sm font-semibold tabular-nums text-zinc-500">{dayCountLabel(day)}</span>
-                    {day === nextDay && (
-                      <span className="rounded bg-lime-400 px-1.5 text-xs font-bold text-black">Up next</span>
-                    )}
-                  </div>
-                  <div className="mt-1 text-xs text-zinc-500">
-                    {last ? `${daysAgo(last.date)} · ${last.headline || `${last.setCount} sets`}` : "Never logged — start here"}
-                  </div>
-                  {day === nextDay && (
-                    <div className={`mt-1 text-xs font-semibold ${pick.reason === "stale" ? "text-amber-300" : "text-lime-400"}`}>
-                      {nextDayReason(pick)}
-                    </div>
-                  )}
-                </div>
-                <div className={`flex h-12 w-12 items-center justify-center rounded-full bg-lime-400 text-black ${TRANS}`}>
-                  {starting ? <Loader2 size={22} className="animate-spin motion-reduce:animate-none" /> : <Dumbbell size={22} />}
-                </div>
-              </div>
-            </button>
-          );
-        })}
+      <section className="flex flex-col gap-3 rounded-2xl border-2 border-lime-400 bg-zinc-900 p-4">
+        <div>
+          <div className={`text-xs font-semibold ${pick.reason === "stale" ? "text-amber-300" : "text-lime-400"}`}>Up next · {upNextWhy}</div>
+          <h2 className="text-3xl font-bold">{DAY_LABEL[nextDay]}</h2>
+          <div className="text-xs text-zinc-500">{upNextLifts.join(", ")}</div>
+        </div>
+        <button
+          disabled={starting}
+          onClick={() => startDay(nextDay)}
+          className={`flex h-14 items-center justify-center gap-2 rounded-xl bg-lime-400 text-base font-bold text-black active:bg-lime-300 ${TRANS} ${starting ? "opacity-60" : ""}`}
+        >
+          {starting && <Loader2 size={20} className="animate-spin motion-reduce:animate-none" />}
+          Start {DAY_LABEL[nextDay]}{mode !== "gym" ? ", bodyweight" : hold ? ", loads held" : ""}
+        </button>
+      </section>
 
+      <div className="flex gap-2">
+        <div className="flex h-12 flex-1 rounded-xl bg-zinc-900 p-0.5">
+          {[["gym", "Gym"], ["calisthenics", "Bodyweight"]].map(([value, label]) => (
+            <button
+              key={value}
+              aria-pressed={mode === value}
+              onClick={() => setMode(value)}
+              className={`flex-1 rounded-lg px-1 text-sm font-semibold ${TRANS} ${mode === value ? "bg-lime-400 text-black" : "text-zinc-400 active:bg-zinc-800"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         {mode === "gym" && (
           <button
-            disabled={starting}
-            onClick={() => setMakeupOpen(true)}
-            className={`rounded-2xl border border-zinc-800 bg-zinc-900 p-5 text-left active:border-zinc-600 ${TRANS} ${starting ? "opacity-60" : ""}`}
+            aria-pressed={hold}
+            onClick={() => setHold(!hold)}
+            className={`h-12 shrink-0 whitespace-nowrap rounded-xl border bg-zinc-900 px-3 text-sm font-semibold ${TRANS} ${hold ? "border-amber-400 text-amber-300" : "border-zinc-700 text-zinc-300"}`}
           >
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <div className="text-2xl font-bold">Makeup</div>
-                  {missed.length > 0 && (
-                    <span className="rounded border border-amber-400 px-1.5 text-xs font-bold text-amber-300">{missed.length} missed</span>
-                  )}
-                </div>
-                <div className="mt-1 text-xs text-zinc-500">
-                  {missed.length > 0
-                    ? makeupPlan(config, missed).lifts.map((ex) => ex.name).join(", ")
-                    : "Nothing missed — pick any exercises. Doesn't move the split."}
-                </div>
-              </div>
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-lime-400 text-black">
-                <ListChecks size={22} />
-              </div>
-            </div>
+            {hold ? "Holding loads" : "Hold loads"}
           </button>
         )}
+      </div>
+      {mode === "gym" && hold && (
+        <div className="-mt-1 px-1 text-xs text-zinc-500">CNS-limited day: lighter loads, and progression doesn't move either way.</div>
+      )}
+      {mode === "calisthenics" && (
+        <div className="-mt-1 px-1 text-xs text-zinc-500">Travel mode: logs reps only, gym weights stay untouched.</div>
+      )}
 
-        {(() => {
-          const lastRun = index.find((e) => e.dayType === "run");
-          const chip = runSuggestion(index, nextDay);
-          return (
-            <div className="rounded-2xl border border-zinc-800 bg-zinc-900 p-5">
-              <div className="flex items-center justify-between">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="text-2xl font-bold">Run</div>
-                    {chip && chip.kind === "go" && (
-                      <span className="rounded bg-lime-400 px-1.5 text-xs font-bold text-black">{chip.label}</span>
-                    )}
-                    {chip && chip.kind === "urgent" && (
-                      <span className="rounded border border-amber-400 px-1.5 py-0.5 text-xs font-bold text-amber-300">{chip.label}</span>
-                    )}
-                    {chip && (chip.kind === "done" || chip.kind === "hold") && (
-                      <span className={`rounded bg-zinc-800 px-1.5 py-0.5 text-xs font-semibold ${chip.kind === "done" ? "text-lime-300" : "text-zinc-400"}`}>
-                        {chip.label}
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-1 text-xs text-zinc-500">
-                    {chip && chip.note
-                      ? chip.note
-                      : lastRun ? `${daysAgo(lastRun.date)} · ${lastRun.headline}` : "GPS-tracked or logged by hand — outside the lift rotation"}
-                  </div>
-                </div>
-                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-lime-400 text-black">
-                  <Footprints size={22} />
-                </div>
-              </div>
-              <div className="mt-4 flex gap-2">
+      <div className="flex flex-col divide-y divide-zinc-800 overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900">
+        {DAY_KEYS.filter((day) => day !== nextDay).map((day) => homeRow(DAY_LABEL[day], agoLabel(pick.age[day]), "text-zinc-500", () => startDay(day)))}
+        {mode === "gym" && homeRow(
+          "Makeup",
+          missed.length > 0 ? `${missed.length} missed lift${missed.length === 1 ? "" : "s"}` : "Nothing missed",
+          missed.length > 0 ? "font-semibold text-amber-300" : "text-zinc-500",
+          () => setMakeupOpen(true)
+        )}
+        <div>
+          {homeRow(
+            "Run",
+            runChip ? runChip.label : lastRun ? `${daysAgo(lastRun.date)} · ${lastRun.headline}` : "None yet",
+            !runChip || runChip.kind === "hold" || runChip.kind === "done" ? "text-zinc-500" : runChip.kind === "urgent" ? "font-semibold text-amber-300" : "font-semibold text-lime-300",
+            () => setRunOpen(!runOpen),
+            runOpen
+          )}
+          {runOpen && (
+            <div className="flex flex-col gap-2 px-4 pb-4">
+              {runChip && runChip.note && <div className="text-xs text-zinc-500">{runChip.note}</div>}
+              <div className="flex gap-2">
                 <button
                   onClick={() => onRun("live")}
                   className={`h-11 flex-1 rounded-xl bg-zinc-800 text-sm font-semibold text-lime-300 active:bg-zinc-700 ${TRANS}`}
@@ -2926,48 +2864,25 @@ function HomeScreen({ config, saveConfig, index, mode, setMode, onStart, startin
                 </button>
               </div>
             </div>
-          );
-        })()}
-
-        <div className="rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
-          <div className="text-sm font-semibold text-zinc-100">Log event</div>
-          <div className="text-xs text-zinc-500">Counts for the QL check, not the split</div>
-          <div className="mt-3 flex gap-2">
-            <button
-              onClick={() => onLogEvent("golf")}
-              className={`h-11 flex-1 whitespace-nowrap rounded-xl bg-zinc-800 px-1 text-sm font-semibold text-zinc-200 active:bg-zinc-700 ${TRANS}`}
-            >
-              ⛳ Golf
-            </button>
-            <button
-              onClick={() => onLogEvent("bowling")}
-              className={`h-11 flex-1 whitespace-nowrap rounded-xl bg-zinc-800 px-1 text-sm font-semibold text-zinc-200 active:bg-zinc-700 ${TRANS}`}
-            >
-              🎳 Bowling
-            </button>
-            <button
-              onClick={() => onLogEvent("softball")}
-              className={`h-11 flex-1 whitespace-nowrap rounded-xl bg-zinc-800 px-1 text-sm font-semibold text-zinc-200 active:bg-zinc-700 ${TRANS}`}
-            >
-              🥎 Softball
-            </button>
-          </div>
+          )}
         </div>
       </div>
 
-      {mode === "gym" && (
-        <div className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 ${TRANS} ${
-          hold ? "border-amber-400/50 bg-zinc-900" : "border-zinc-800 bg-zinc-900"
-        }`}>
-          <div className="min-w-0">
-            <div className={`text-sm font-semibold ${hold ? "text-amber-300" : "text-zinc-100"}`}>Hold loads today</div>
-            <div className="mt-0.5 text-xs text-zinc-500">
-              CNS-limited, not muscle-limited — train lighter, don't move progression either way.
-            </div>
-          </div>
-          <ToggleBtn value={hold} onChange={setHold} />
+      {/* The buttons drop to their own line on a screen too narrow for one row. */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="grow pl-1 text-sm font-semibold text-zinc-400">Log event</div>
+        <div className="flex gap-2">
+          {Object.entries(EVENT_LABEL).map(([key, label]) => (
+            <button
+              key={key}
+              onClick={() => onLogEvent(key)}
+              className={`h-11 rounded-xl bg-zinc-800 px-3.5 text-sm font-semibold text-zinc-200 active:bg-zinc-700 ${TRANS}`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-      )}
+      </div>
 
       {index.length === 0 && (
         <div className="text-center text-xs text-zinc-600">
@@ -3088,6 +3003,20 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
   const [finishing, setFinishing] = useState(false);
   const [showMobility, setShowMobility] = useState(false);
   const totalSets = countSets(draft.exercises.filter((e) => isMakeup || !e.coreSlot)); // core is tracked separately, except on a makeup
+  // One exercise open at a time. If the open one gets skipped or swapped out, fall to the next.
+  const [openPick, setOpenPick] = useState(() => nextOpenExercise(draft.exercises));
+  const openId = !openPick || draft.exercises.some((e) => e.exerciseId === openPick && !e.skipped)
+    ? openPick
+    : nextOpenExercise(draft.exercises, openPick);
+  const openSets = ((draft.exercises.find((e) => e.exerciseId === openId) || {}).sets || []).length; // logging grows the card under the rest timer
+  useEffect(() => { window.scrollTo(0, 0); }, []); // don't inherit the last screen's scroll position
+  useEffect(() => {
+    const el = openId && document.getElementById(`ex-${openId}`);
+    if (el) el.scrollIntoView({ block: "nearest" });
+  }, [openId, openSets]);
+  const active = draft.exercises.filter((e) => !e.skipped);
+  const plannedSets = active.reduce((n, e) => n + (isMakeup || !e.coreSlot ? Number(e.targetSets) || 0 : 0), 0);
+  const allLogged = active.length > 0 && active.every((e) => e.sets.length >= e.targetSets);
   const dayName = DAY_LABEL[draft.dayType] || draft.dayType;
   const homeDays = isMakeup ? makeupHomeDays(config, draft.exercises) : [];
   const warmupName = isMakeup ? homeDays.map((k) => DAY_LABEL[k]).join(" + ") : `${dayName}-day`;
@@ -3120,6 +3049,36 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
     mutateDraft((d) => ({ ...d, coreDone: { ...(d.coreDone || {}), [item.id]: n } }));
   };
 
+  const exerciseList = (include) => (
+    <div className="flex flex-col divide-y divide-zinc-800 overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900">
+      {draft.exercises.map((ex, i) => include(ex) && (
+        <ExerciseCard
+          key={ex.exerciseId}
+          ex={ex}
+          idx={i}
+          count={draft.exercises.length}
+          mode={draft.mode}
+          open={ex.exerciseId === openId}
+          onOpen={setOpenPick}
+          onAllSets={(id) => setOpenPick(nextOpenExercise(draft.exercises, id))}
+          mutateDraft={mutateDraft}
+          onSetLogged={onSetLogged}
+          onAcceptGate={onAcceptGate}
+          onAdvanceRung={(id) => {
+            onAdvanceRung(id);
+            // With nothing logged, the next rung takes this one's place: keep that row open.
+            const rung = (config.core || []).find((c) => c.id === id);
+            if (rung && rung.progressesTo && ex.sets.length === 0) setOpenPick(rung.progressesTo);
+          }}
+          pushToast={pushToast}
+        />
+      ))}
+    </div>
+  );
+  // Log set is the main button until there's nothing left to log; then Finish is.
+  const finishStyle = armedFinish
+    ? "border border-amber-400/60 bg-zinc-900 text-amber-300"
+    : allLogged ? "bg-lime-400 text-black active:bg-lime-300" : "border border-zinc-700 text-zinc-300 active:bg-zinc-800";
   const unloggedCount = draft.exercises.filter((e) => !e.skipped && e.sets.length === 0).length;
   const doFinish = async () => {
     if (finishing) return;
@@ -3130,7 +3089,7 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
   };
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3">
       <header className="sticky z-20 -mx-4 border-b border-zinc-800 bg-black/90 px-4 py-3 backdrop-blur" style={{ top: "env(safe-area-inset-top)" }}>
         <div className="flex items-center justify-between">
           <div>
@@ -3139,13 +3098,13 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
               {draft.mode === "calisthenics" && <span className="ml-2 rounded bg-zinc-800 px-2 py-1 text-xs font-semibold text-zinc-300">BODYWEIGHT</span>}
               {draft.hold && <span className="ml-2 rounded border border-amber-400/60 px-2 py-1 text-xs font-semibold text-amber-300">HOLD</span>}
             </div>
-            <div className="text-xs text-zinc-500">{fullDate(draft.date)} · {totalSets} sets logged</div>
+            <div className="text-xs text-zinc-500">{fullDate(draft.date)} · {totalSets} of {plannedSets} sets</div>
           </div>
           <button
             onClick={doFinish}
             disabled={finishing}
             className={`h-11 rounded-xl px-4 text-sm font-bold ${TRANS} ${finishing ? "opacity-60" : ""} ${
-              armedFinish ? "border border-amber-400/60 bg-zinc-900 text-amber-300" : "bg-lime-400 text-black active:bg-lime-300"
+              finishStyle
             }`}
           >
             {armedFinish ? "Sure?" : "Finish"}
@@ -3156,13 +3115,10 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
       {mobility && (
         <button
           onClick={() => setShowMobility(true)}
-          className={`flex items-center gap-3 rounded-2xl border border-zinc-800 bg-zinc-900 px-4 py-3 text-left active:border-zinc-600 ${TRANS}`}
+          className={`flex h-12 shrink-0 items-center gap-3 rounded-2xl border border-zinc-800 bg-zinc-900 px-4 text-left active:border-zinc-600 ${TRANS}`}
         >
           <Flame size={18} className="shrink-0 text-lime-400" />
-          <div className="min-w-0 flex-1">
-            <div className="text-sm font-semibold text-zinc-100">Warm-up & mobility</div>
-            <div className="text-xs text-zinc-500">Daily reset{warmupName ? ` + ${warmupName} warm-up` : ""}</div>
-          </div>
+          <div className="min-w-0 flex-1 text-sm font-semibold text-zinc-100">Warm-up & mobility</div>
           <span className={`shrink-0 text-xs font-semibold tabular-nums ${wuDoneCount >= wuAll.length && wuAll.length > 0 ? "text-lime-400" : "text-zinc-500"}`}>
             {wuDoneCount}/{wuAll.length}
           </span>
@@ -3194,11 +3150,7 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
         );
       })()}
 
-      {draft.exercises.map((ex, i) =>
-        ex.coreSlot ? null : (
-          <ExerciseCard key={ex.exerciseId} ex={ex} idx={i} count={draft.exercises.length} mode={draft.mode} mutateDraft={mutateDraft} onSetLogged={onSetLogged} onAcceptGate={onAcceptGate} onAdvanceRung={onAdvanceRung} pushToast={pushToast} />
-        )
-      )}
+      {draft.exercises.some((e) => !e.coreSlot) && exerciseList((e) => !e.coreSlot)}
 
       {draft.exercises.some((e) => e.coreSlot) && (
         <section className="flex flex-col gap-2">
@@ -3207,11 +3159,7 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
             <span className="text-sm font-semibold text-zinc-100">{isMakeup ? "Core" : "Core — after lifts"}</span>
             {!isMakeup && <span className="text-xs text-zinc-500">tracked separately</span>}
           </div>
-          {draft.exercises.map((ex, i) =>
-            ex.coreSlot ? (
-              <ExerciseCard key={ex.exerciseId} ex={ex} idx={i} count={draft.exercises.length} mode={draft.mode} mutateDraft={mutateDraft} onSetLogged={onSetLogged} onAcceptGate={onAcceptGate} onAdvanceRung={onAdvanceRung} pushToast={pushToast} />
-            ) : null
-          )}
+          {exerciseList((e) => e.coreSlot)}
         </section>
       )}
 
@@ -3285,7 +3233,7 @@ function LoggingScreen({ draft, index, mutateDraft, onFinish, onDiscard, onAccep
         onClick={doFinish}
         disabled={finishing}
         className={`h-14 rounded-2xl text-base font-bold ${TRANS} ${finishing ? "opacity-60" : ""} ${
-          armedFinish ? "border border-amber-400/60 bg-zinc-900 text-amber-300" : "bg-lime-400 text-black active:bg-lime-300"
+          finishStyle
         }`}
       >
         {finishing
@@ -3467,7 +3415,9 @@ function patchExercise(draft, idx, patch) {
   return { ...draft, exercises };
 }
 
-function ExerciseCard({ ex, idx, count, mode, mutateDraft, onSetLogged, onAcceptGate, onAdvanceRung, pushToast }) {
+// One row of the workout: a summary line when closed, the logging controls when
+// open. Stays mounted either way, so ramp-set ticks survive closing it.
+function ExerciseCard({ ex, idx, count, mode, open, onOpen, onAllSets, mutateDraft, onSetLogged, onAcceptGate, onAdvanceRung, pushToast }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [noteOpen, setNoteOpen] = useState(!!ex.note);
   const [warmupDone, setWarmupDone] = useState({});
@@ -3492,6 +3442,7 @@ function ExerciseCard({ ex, idx, count, mode, mutateDraft, onSetLogged, onAccept
       return { ...patchExercise(d, idx, { sets: [...cur.sets, set] }), rest: restObj, liftStart: d.liftStart || new Date().toISOString() };
     }, "now"); // checkpoint the draft (sets + running rest timer) on every logged set
     if (onSetLogged) onSetLogged({ until: Date.now() + (ex.restSec || 90) * 1000, total: ex.restSec || 90, label: ex.name });
+    if (ex.sets.length + 1 === ex.targetSets) onAllSets(ex.exerciseId); // last planned set: open the next exercise
   };
 
   // Checking off a warm-up set starts a short rest countdown (reuses the
@@ -3563,7 +3514,7 @@ function ExerciseCard({ ex, idx, count, mode, mutateDraft, onSetLogged, onAccept
   if (ex.skipped) {
     const offer = ex.gated && ex.gateOpen && !ex.gateAccepted;
     return (
-      <div className="flex items-center justify-between gap-2 rounded-2xl border border-zinc-800 bg-zinc-950 px-4 py-3">
+      <div className="flex items-center justify-between gap-2 bg-zinc-950 py-1 pl-4 pr-2">
         <div className="min-w-0">
           <div className={`text-sm ${offer ? "font-semibold text-zinc-200" : "text-zinc-600 line-through"}`}>{ex.name}</div>
           {ex.gateHeld && ex.gateReason ? (
@@ -3574,13 +3525,13 @@ function ExerciseCard({ ex, idx, count, mode, mutateDraft, onSetLogged, onAccept
         </div>
         {offer ? (
           <button
-            onClick={() => onAcceptGate && onAcceptGate(ex.exerciseId)}
+            onClick={() => { if (onAcceptGate) onAcceptGate(ex.exerciseId); onOpen(ex.exerciseId); }}
             className={`h-11 shrink-0 rounded-xl bg-lime-400 px-4 text-xs font-bold text-black active:bg-lime-300 ${TRANS}`}
           >
             Swap in
           </button>
         ) : (
-          <button onClick={toggleSkip} className="flex h-11 shrink-0 items-center gap-1 rounded-lg px-3 text-xs font-semibold text-zinc-400 active:text-zinc-200">
+          <button onClick={() => { toggleSkip(); onOpen(ex.exerciseId); }} className="flex h-11 shrink-0 items-center gap-1 rounded-lg px-3 text-xs font-semibold text-zinc-400 active:text-zinc-200">
             <RotateCcw size={14} /> Undo skip
           </button>
         )}
@@ -3589,13 +3540,33 @@ function ExerciseCard({ ex, idx, count, mode, mutateDraft, onSetLogged, onAccept
   }
 
   const sug = ex.suggestion;
+
+  if (!open) {
+    const n = ex.sets.length;
+    const complete = n > 0 && n >= ex.targetSets;
+    const goUp = n === 0 && mode === "gym" && sug && (sug.kind === "bump" || sug.kind === "rung");
+    const note = complete
+      ? fmtPerfLine({ sets: Number(ex.sets[0].weight) > 0 ? ex.sets : ex.sets.map((st) => ({ ...st, weight: null })) }, ex)
+      : n > 0 ? `${n} of ${ex.targetSets} sets`
+        : goUp ? (sug.kind === "bump" ? `Up to ${fmtW(sug.target)}` : "Rung cleared")
+          : mode === "gym" && Number(ex.pending.weight) > 0 ? fmtW(ex.pending.weight)
+            : `${ex.targetSets} × ${repTarget}`;
+    return (
+      <button id={`ex-${ex.exerciseId}`} aria-expanded={false} onClick={() => onOpen(ex.exerciseId)} className={`flex min-h-12 items-center gap-2.5 px-4 py-2 text-left active:bg-zinc-800 ${TRANS}`}>
+        <span className={`min-w-0 flex-1 text-sm font-semibold ${complete ? "text-zinc-500" : "text-zinc-100"}`}>{ex.name}</span>
+        <span className={`max-w-[50%] shrink-0 truncate text-xs tabular-nums ${goUp ? "font-bold text-lime-300" : "text-zinc-500"}`}>{note}</span>
+        {complete && <Check size={16} strokeWidth={3} className="shrink-0 text-lime-400" />}
+      </button>
+    );
+  }
+
   const chipBase = "inline-flex h-8 items-center gap-1 rounded-full px-3 text-xs font-bold";
 
   return (
-    <section className="rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
+    <section id={`ex-${ex.exerciseId}`} className="p-4" style={{ scrollMarginTop: "6rem", scrollMarginBottom: "10rem" }}>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
-          <h2 className="font-semibold leading-tight text-zinc-100">{ex.name}</h2>
+          <h2 className="text-lg font-bold leading-tight text-zinc-100">{ex.name}</h2>
           <div className="mt-1 text-xs text-zinc-500">
             {ex.targetSets} × {repTarget}
             {ex.unilateral ? " per side" : ""}
@@ -3732,58 +3703,48 @@ function ExerciseCard({ ex, idx, count, mode, mutateDraft, onSetLogged, onAccept
 
       {/* logged sets */}
       {ex.sets.length > 0 && (
-        <div className="mt-3 flex flex-col divide-y divide-zinc-800 rounded-xl bg-zinc-950">
+        <div className="mt-3 flex flex-wrap gap-1.5">
           {ex.sets.map((s, si) => (
-            <div key={si} className="flex items-center gap-3 px-3 py-1">
-              <div className="w-5 text-xs font-bold text-zinc-600">{si + 1}</div>
-              <div className="flex-1 text-base font-semibold tabular-nums text-zinc-100">
-                {mode === "gym" ? <>{fmtW(s.weight)} <span className="text-xs font-normal text-zinc-500">×</span> </> : null}
-                {fmtSetShort(s, ex)}
-                {ex.timed ? null : <span className="ml-1 text-xs font-normal text-zinc-500">reps</span>}
-              </div>
-              <button aria-label={`delete set ${si + 1}`} onClick={() => removeSet(si)} className="flex h-11 w-11 items-center justify-center text-zinc-600 active:text-red-400">
-                <X size={16} />
+            <div key={si} className="flex h-11 items-center rounded-xl bg-zinc-950 pl-2.5 text-sm font-semibold tabular-nums text-zinc-100">
+              {mode === "gym" && Number(s.weight) > 0 ? `${fmtW(s.weight)} × ` : "× "}{fmtSetShort(s, ex)}
+              <button aria-label={`delete set ${si + 1}`} onClick={() => removeSet(si)} className="flex h-11 w-8 items-center justify-center text-zinc-500 active:text-red-400">
+                <X size={14} />
               </button>
             </div>
           ))}
         </div>
       )}
 
-      {/* pending set inputs */}
-      <div className="mt-3 flex flex-col gap-2">
-        {mode === "gym" && (
-          <div className="flex items-center justify-between">
-            <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-              Weight{ex.loadType ? ` · ${LOAD_LABEL[ex.loadType] || ex.loadType}` : ""}
+      {/* pending set inputs: side by side, stacking on very narrow screens */}
+      <div className="mt-3 flex flex-col gap-3">
+        <div className="flex flex-wrap gap-3">
+          {mode === "gym" && (
+            <div className="flex-1 basis-36">
+              <div className="pb-1 text-center text-xs text-zinc-500">Weight{ex.loadType ? ` · ${LOAD_LABEL[ex.loadType] || ex.loadType}` : ""}</div>
+              <Stepper wide value={ex.pending.weight} onChange={(v) => setPending({ weight: v })} step={ex.increment || 5} min={0} />
             </div>
-            <Stepper value={ex.pending.weight} onChange={(v) => setPending({ weight: v })} step={ex.increment || 5} min={0} />
+          )}
+          <div className="flex-1 basis-36">
+            <div className="pb-1 text-center text-xs text-zinc-500">
+              {ex.timed ? "Seconds" : "Reps"}{ex.unilateral ? " · per side" : ex.amrap && !ex.timed ? " · AMRAP" : ""}
+            </div>
+            {ex.unilateral
+              ? <Stepper wide value={ex.pending.repsL} onChange={(v) => setPending({ repsL: v, repsR: v })} step={ex.timed ? 5 : 1} min={0} />
+              : <Stepper wide value={ex.pending.reps} onChange={(v) => setPending({ reps: v })} step={ex.timed ? 5 : 1} min={0} />}
           </div>
-        )}
+        </div>
         {mode === "gym" && ex.loadType === "plate-loaded" && Number(ex.pending.weight) > 0 && (
-          <div className="-mt-1 text-right text-xs tabular-nums text-zinc-500">
+          <div className="-mt-1 text-xs tabular-nums text-zinc-500">
             {ex.barWeight > 0 && Number(ex.pending.weight) < ex.barWeight
               ? `below the ${fmtW(ex.barWeight)} bar`
               : <>{ex.barWeight > 0 ? `${fmtW(ex.barWeight)} bar + ` : ""}per side: {plateBreakdown(ex.pending.weight, ex.barWeight) || "—"}</>}
           </div>
         )}
-        {ex.unilateral ? (
-          <div className="flex items-center justify-between">
-            <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500">{ex.timed ? "Seconds" : "Reps"} · per side</div>
-            <Stepper value={ex.pending.repsL} onChange={(v) => setPending({ repsL: v, repsR: v })} step={ex.timed ? 5 : 1} min={0} />
-          </div>
-        ) : (
-          <div className="flex items-center justify-between">
-            <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-              {ex.timed ? "Seconds" : ex.amrap ? "Reps · AMRAP" : "Reps"}
-            </div>
-            <Stepper value={ex.pending.reps} onChange={(v) => setPending({ reps: v })} step={ex.timed ? 5 : 1} min={0} />
-          </div>
-        )}
         <button
           onClick={logSet}
-          className={`h-12 rounded-xl border border-lime-400/50 bg-zinc-950 text-sm font-bold text-lime-300 active:bg-zinc-800 ${TRANS}`}
+          className={`h-14 rounded-xl bg-lime-400 text-base font-bold text-black active:bg-lime-300 ${TRANS}`}
         >
-          Log set {ex.sets.length + 1} of {ex.targetSets}
+          {ex.sets.length < ex.targetSets ? `Log set ${ex.sets.length + 1} of ${ex.targetSets}` : "Log an extra set"}
         </button>
       </div>
 
@@ -3803,6 +3764,7 @@ function ExerciseCard({ ex, idx, count, mode, mutateDraft, onSetLogged, onAccept
 /* ---------- history ---------- */
 
 function HistoryScreen({ index, onOpen }) {
+  useEffect(() => { window.scrollTo(0, 0); }, []);
   return (
     <div className="flex flex-col gap-4">
       <header className="pt-2">
@@ -3816,39 +3778,45 @@ function HistoryScreen({ index, onOpen }) {
           hint="Finish your first workout from the Workout tab and it'll show up here."
         />
       ) : (
-        <div className="flex flex-col gap-2">
-          {index.map((e) => (
-            <button
-              key={e.id}
-              onClick={() => onOpen(e.id)}
-              className={`flex items-center gap-3 rounded-2xl border border-zinc-800 bg-zinc-900 p-4 text-left active:border-zinc-600 ${TRANS}`}
-            >
-              <div className="w-14 shrink-0">
-                <div className="text-sm font-bold text-zinc-100">{shortDate(e.date)}</div>
-                <div className="text-xs text-zinc-600">{new Date(e.date).toLocaleDateString("en-US", { weekday: "short" })}</div>
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className="text-sm font-bold uppercase tracking-wide text-zinc-200">{DAY_LABEL[e.dayType] || e.dayType}</span>
-                  {e.mode === "calisthenics" && <span className="rounded bg-zinc-800 px-1 py-1 text-xs font-semibold text-zinc-400">BW</span>}
-                  {e.hold && <span className="rounded border border-amber-400/60 px-1 py-0.5 text-xs font-semibold text-amber-300">HOLD</span>}
-                  {e.pr && <span className="rounded bg-lime-400 px-1 text-xs font-bold text-black">PR</span>}
-                  {e.plannedSets > 0 && e.setCount < 0.6 * e.plannedSets && (
-                    <span className="rounded bg-zinc-800 px-1 py-0.5 text-xs font-semibold text-amber-300">partial</span>
+        historyWeeks(index).map((w) => (
+          <section key={w.key} className="flex flex-col gap-2">
+            <div className="flex items-baseline justify-between px-1">
+              <h2 className="text-sm font-bold text-zinc-100">{w.title}</h2>
+              <span className="text-xs text-zinc-500">{w.count}</span>
+            </div>
+            <div className="flex flex-col divide-y divide-zinc-800 overflow-hidden rounded-2xl border border-zinc-800 bg-zinc-900">
+              {w.entries.map((e) => (
+                <button
+                  key={e.id}
+                  onClick={() => onOpen(e.id)}
+                  className={`flex min-h-14 items-center gap-3 px-4 py-2 text-left active:bg-zinc-800 ${TRANS}`}
+                >
+                  <div className="w-12 shrink-0 text-xs text-zinc-500">
+                    <div>{shortDate(e.date)}</div>
+                    <div>{new Date(e.date).toLocaleDateString("en-US", { weekday: "short" })}</div>
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-bold text-zinc-200">{DAY_LABEL[e.dayType] || e.dayType}</span>
+                      {e.mode === "calisthenics" && <span className="rounded bg-zinc-800 px-1 py-0.5 text-xs font-semibold text-zinc-400">BW</span>}
+                      {e.hold && <span className="rounded border border-amber-400/60 px-1 text-xs font-semibold text-amber-300">HOLD</span>}
+                      {e.pr && <span className="rounded bg-lime-400 px-1 text-xs font-bold text-black">PR</span>}
+                      {e.plannedSets > 0 && e.setCount < 0.6 * e.plannedSets && (
+                        <span className="rounded bg-zinc-800 px-1 py-0.5 text-xs font-semibold text-amber-300">partial</span>
+                      )}
+                      {e.ql === "same-or-better" && <span title="QL same or better" className="h-2 w-2 rounded-full bg-green-500" />}
+                      {e.ql === "worse" && <span title="QL worse" className="h-2 w-2 rounded-full bg-red-500" />}
+                    </div>
+                    <div className="truncate text-xs text-zinc-500">{e.headline || "—"}</div>
+                  </div>
+                  {isLiftEntry(e) && (
+                    <span className="shrink-0 text-xs tabular-nums text-zinc-500">{e.setCount}{e.plannedSets > 0 ? `/${e.plannedSets}` : ""} sets</span>
                   )}
-                  {e.ql === "same-or-better" && <span title="QL same or better" className="h-2 w-2 rounded-full bg-green-500" />}
-                  {e.ql === "worse" && <span title="QL worse" className="h-2 w-2 rounded-full bg-red-500" />}
-                </div>
-                <div className="truncate text-xs text-zinc-500">
-                  {e.dayType === "run" || e.mode === "event"
-                    ? (e.headline || "—")
-                    : `${e.headline || "—"} · ${e.setCount}${e.plannedSets > 0 ? `/${e.plannedSets}` : ""} sets`}
-                </div>
-              </div>
-              <ChevronDown size={16} className="-rotate-90 shrink-0 text-zinc-600" />
-            </button>
-          ))}
-        </div>
+                </button>
+              ))}
+            </div>
+          </section>
+        ))
       )}
     </div>
   );
