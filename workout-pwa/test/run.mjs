@@ -1739,6 +1739,30 @@ section("historyWeeks");
   test("empty history: no weeks", () => assert.deepEqual(T.historyWeeks([], at(2026, 12, 10)), []));
 }
 
+section("Apple Health: what's left to send");
+{
+  const idx = [lift("push", iso(2026, 12, 10)), run(iso(2026, 12, 9)), lift("legs", iso(2026, 12, 8))].map((e, i) => ({ ...e, id: "abc"[i] }));
+  test("unsentLifts: queued lifts still in history, newest first; runs and deleted ones ignored", () => {
+    assert.deepEqual(T.unsentLifts({ queue: ["c", "b", "gone", "a"], asked: true }, idx).map((e) => e.id), ["a", "c"]);
+    assert.deepEqual(T.unsentLifts(null, idx), []);
+    assert.deepEqual(T.unsentLifts(T.NO_HEALTH, idx), []);
+  });
+  test("withQueued: add without duplicates, take out, keep the rest", () => {
+    const h = { queue: ["a", "b"], asked: true };
+    assert.deepEqual(T.withQueued(h, ["b", "c"], true), { queue: ["a", "b", "c"], asked: true });
+    assert.deepEqual(T.withQueued(h, ["a", "z"], false), { queue: ["b"], asked: true });
+    assert.deepEqual(h.queue, ["a", "b"]);
+  });
+  test("healthHandoff: one lift uses Log Lift, several use Backfill Lifts", () => {
+    const ses = (id, day) => ({ id, date: iso(2026, 12, day), dayType: "push", mode: "gym", exercises: [{ name: "DB Bench Press", sets: [{ weight: 70, reps: 10 }] }] });
+    const one = T.healthHandoff([ses("a", 10)], []);
+    assert.ok(one.shortcut === "Log Lift" && JSON.parse(one.payload).startDate.startsWith("12/10/2026"));
+    const two = T.healthHandoff([ses("a", 10), ses("b", 8)], []);
+    assert.equal(two.shortcut, "Backfill Lifts");
+    assert.deepEqual(JSON.parse(two.payload).workouts.map((w) => w.startDate.split(" ")[0]), ["12/8/2026", "12/10/2026"]);
+  });
+}
+
 section("sheet backup status");
 {
   const { syncStatus, isNetworkError } = await import("../src/sync-status.js");
