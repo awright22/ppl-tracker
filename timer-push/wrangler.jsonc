@@ -1,0 +1,10 @@
+{
+  "name": "ppl-timer",
+  "main": "worker.js",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": true,
+  "durable_objects": { "bindings": [{ "name": "TIMERS", "class_name": "Timers" }] },
+  // SQLite-backed: the only kind the free plan has.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Timers"] }],
+  "observability": { "enabled": true }
+}

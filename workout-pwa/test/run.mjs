@@ -1739,6 +1739,51 @@ section("historyWeeks");
   test("empty history: no weeks", () => assert.deepEqual(T.historyWeeks([], at(2026, 12, 10)), []));
 }
 
+section("Apple Health: what's left to send");
+{
+  const idx = [lift("push", iso(2026, 12, 10)), run(iso(2026, 12, 9)), lift("legs", iso(2026, 12, 8))].map((e, i) => ({ ...e, id: "abc"[i] }));
+  test("unsentLifts: queued lifts still in history, newest first; runs and deleted ones ignored", () => {
+    assert.deepEqual(T.unsentLifts({ queue: ["c", "b", "gone", "a"], asked: true }, idx).map((e) => e.id), ["a", "c"]);
+    assert.deepEqual(T.unsentLifts(null, idx), []);
+    assert.deepEqual(T.unsentLifts(T.NO_HEALTH, idx), []);
+  });
+  test("withQueued: add without duplicates, take out, keep the rest", () => {
+    const h = { queue: ["a", "b"], asked: true };
+    assert.deepEqual(T.withQueued(h, ["b", "c"], true), { queue: ["a", "b", "c"], asked: true });
+    assert.deepEqual(T.withQueued(h, ["a", "z"], false), { queue: ["b"], asked: true });
+    assert.deepEqual(h.queue, ["a", "b"]);
+  });
+  test("healthHandoff: one lift uses Log Lift, several use Backfill Lifts", () => {
+    const ses = (id, day) => ({ id, date: iso(2026, 12, day), dayType: "push", mode: "gym", exercises: [{ name: "DB Bench Press", sets: [{ weight: 70, reps: 10 }] }] });
+    const one = T.healthHandoff([ses("a", 10)], []);
+    assert.ok(one.shortcut === "Log Lift" && JSON.parse(one.payload).startDate.startsWith("12/10/2026"));
+    const two = T.healthHandoff([ses("a", 10), ses("b", 8)], []);
+    assert.equal(two.shortcut, "Backfill Lifts");
+    assert.deepEqual(JSON.parse(two.payload).workouts.map((w) => w.startDate.split(" ")[0]), ["12/8/2026", "12/10/2026"]);
+  });
+}
+
+section("rest-timer alerts");
+{
+  const r = (id, until, extra = {}) => ({ id, until, total: 90, label: id.toUpperCase(), ...extra });
+  test("restAlerts: running timers only", () => {
+    const list = [r("a", 1000), r("b", 900, { doneAt: 1001 }), r("c", 60000), r("d", 90000, { doneAt: 1 })];
+    assert.deepEqual(T.restAlerts(list, false, 1000), [{ id: "c", label: "C", until: 60000 }]);
+  });
+  test("restAlerts: on screen, called off for the last 5 seconds", () => {
+    assert.equal(T.restAlerts([r("a", 10000)], true, 4999).length, 1);
+    assert.equal(T.restAlerts([r("a", 10000)], true, 5000).length, 0);
+    assert.equal(T.restAlerts([r("a", 10000)], false, 5000).length, 1);
+  });
+  const { tidyUrl } = await import("../src/push.js");
+  test("tidyUrl: a pasted Cloudflare address, with or without https", () => {
+    for (const t of ["ppl-timer.me.workers.dev", " https://ppl-timer.me.workers.dev/ ", "https://ppl-timer.me.workers.dev/x?y"]) {
+      assert.equal(tidyUrl(t), "https://ppl-timer.me.workers.dev");
+    }
+    for (const t of ["", null, "ppl timer", "pppl", "http://ppl-timer.me.workers.dev", "javascript:alert(1)"]) assert.equal(tidyUrl(t), null, t);
+  });
+}
+
 section("sheet backup status");
 {
   const { syncStatus, isNetworkError } = await import("../src/sync-status.js");

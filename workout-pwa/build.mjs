@@ -81,6 +81,23 @@ self.addEventListener("fetch", (e) => {
   }
   e.respondWith(caches.match(e.request, { ignoreSearch: true }).then((hit) => hit || fetch(e.request)));
 });
+// Rest-timer alerts (sent by timer-push/). iOS cancels the subscription of an
+// app that gets a push and shows nothing, so this always shows something.
+self.addEventListener("push", (e) => {
+  let d = {};
+  try { d = e.data.json(); } catch (err) { /* shown without a name */ }
+  e.waitUntil(self.registration.showNotification("Rest done", {
+    body: d.label || "", tag: "rest-" + (d.id || ""), renotify: true, icon: "./icon-192.png", data: { id: d.id },
+  }));
+});
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
+    if (!list.length) return self.clients.openWindow("./");
+    list[0].postMessage({ type: "ppl-open-exercise", id: e.notification.data && e.notification.data.id });
+    return list[0].focus();
+  }));
+});
 `);
 
 writeFileSync(join(docs, "index.html"), `<!doctype html>
