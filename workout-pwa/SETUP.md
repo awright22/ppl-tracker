@@ -45,6 +45,10 @@ That Settings row shows live state: `Synced`, `N changes waiting` (offline queue
 A bar appears at the top of the app only for an error, or changes unsent for over a day.
 Tap it anytime for **Sync now**, **Export backup**, and **Import**.
 
+## 4. Optional: timer alerts on a locked phone
+
+Follow [`timer-push/README.md`](../timer-push/README.md): a free Cloudflare account, no secrets.
+
 ## How syncing behaves
 
 - **Local-first**: logging always writes to the phone instantly; the sheet is

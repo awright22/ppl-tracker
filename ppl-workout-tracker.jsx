@@ -1222,6 +1222,12 @@ export function savedRests(draft, now = Date.now()) {
   return list.filter((r) => r.until > now);
 }
 
+// Timers that should alert the phone when they end: the running ones. With the
+// app on screen it chimes by itself, so an alert is called off 5s before it's due.
+export function restAlerts(rests, visible, now = Date.now()) {
+  return rests.filter((r) => !r.doneAt && r.until > now + (visible ? 5000 : 0)).map(({ id, label, until }) => ({ id, label, until }));
+}
+
 // History grouped into Mon-Sun weeks, keeping the index's newest-first order.
 export function historyWeeks(index, now = new Date()) {
   const thisWeek = weekStartOf(now).getTime();
@@ -1851,6 +1857,36 @@ export default function App() {
     const justDone = next.some((r) => r.doneAt && !rests.some((o) => o.id === r.id && o.doneAt));
     if (justDone && (!config || !config.ui || config.ui.sound !== false)) playChime(audioRef.current);
   }, [rests, tick]);
+  // Alerts for when the phone is locked (PWA only, and only once set up).
+  const alertsSent = useRef("[]");
+  useEffect(() => {
+    const send = () => {
+      if (typeof window === "undefined" || !window.__pplPush) return;
+      const alerts = restAlerts(rests, document.visibilityState === "visible");
+      const key = JSON.stringify(alerts);
+      if (key === alertsSent.current) return;
+      alertsSent.current = key;
+      window.__pplPush.sync(alerts);
+    };
+    send();
+    document.addEventListener("visibilitychange", send);
+    return () => document.removeEventListener("visibilitychange", send);
+  }, [rests, tick]);
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.__pplPush || !("serviceWorker" in navigator)) return undefined;
+    const onOpen = (e) => {
+      if (!e.data || e.data.type !== "ppl-open-exercise" || !draftRef.current) return;
+      setTab("workout");
+      if (draftRef.current.exercises.some((x) => x.exerciseId === e.data.id)) setJumpTo(e.data.id);
+    };
+    const onShow = () => { if (document.visibilityState === "visible") window.__pplPush.clearShown(); };
+    navigator.serviceWorker.addEventListener("message", onOpen);
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      navigator.serviceWorker.removeEventListener("message", onOpen);
+      document.removeEventListener("visibilitychange", onShow);
+    };
+  }, []);
   const onSetLogged = useCallback((timer) => {
     ensureAudio(audioRef);
     setRests((list) => startRest(list, timer, draftRef.current ? draftRef.current.exercises : []));
@@ -2799,7 +2835,7 @@ export default function App() {
           <WeightScreen config={config} weights={weights} onLog={logWeight} onDelete={deleteWeight} />
         )}
         {tab === "settings" && (
-          <SettingsScreen config={config} saveConfig={saveConfig} themeKey={themeKey} index={index} weights={healthWeights} onStartDeload={startDeloadWeek} loadSession={loadSession} pushToast={pushToast} onHealthSentAll={() => updateHealth(() => ({ queue: [], asked: true }))} />
+          <SettingsScreen config={config} saveConfig={saveConfig} themeKey={themeKey} index={index} weights={healthWeights} onStartDeload={startDeloadWeek} loadSession={loadSession} pushToast={pushToast} onHealthSentAll={() => updateHealth(() => ({ queue: [], asked: true }))} rests={rests} />
         )}
       </div>
 
@@ -2883,6 +2919,77 @@ function useBackupStatus() {
     return () => window.removeEventListener("ppl-sync", update);
   }, []);
   return status;
+}
+
+/* Settings: rest-timer alerts on a locked phone. Absent in the artifact preview. */
+function TimerAlerts({ pushToast, rests }) {
+  const push = typeof window !== "undefined" ? window.__pplPush : null;
+  const [state, setState] = useState(() => (push ? push.state() : null));
+  const [url, setUrl] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!push) return undefined;
+    const update = () => setState(push.state());
+    window.addEventListener("ppl-push", update);
+    document.addEventListener("visibilitychange", update); // back from the phone's own settings
+    return () => {
+      window.removeEventListener("ppl-push", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, []);
+  if (!push) return null;
+  const turnOn = async () => {
+    setBusy(true);
+    const problem = await push.enable(url);
+    setBusy(false);
+    pushToast(problem || "Timer alerts on", { tone: problem ? "error" : "success" });
+  };
+  const sendTest = async () => {
+    setBusy(true);
+    pushToast("Lock your phone now. Alert in 5 seconds", { ttl: 5000 });
+    const problem = await push.test(restAlerts(rests, false));
+    setBusy(false);
+    pushToast(problem || "Test alert sent", { tone: problem ? "error" : "success" });
+  };
+  const btn = `h-11 rounded-xl bg-zinc-800 px-4 text-sm font-semibold active:bg-zinc-700 ${TRANS} ${busy ? "opacity-40" : ""}`;
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="px-1 text-xs font-semibold uppercase tracking-widest text-zinc-500">Timer alerts</div>
+      <div className="flex flex-col gap-3 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
+        {state === "on" && (
+          <>
+            <div className="text-sm text-zinc-200">On. Your phone gets a notification when a rest ends and PPL isn't on screen.</div>
+            <div className="flex gap-2">
+              <button disabled={busy} onClick={sendTest} className={`flex-1 text-lime-300 ${btn}`}>Send a test</button>
+              <button disabled={busy} onClick={() => push.disable()} className={`text-zinc-300 ${btn}`}>Turn off</button>
+            </div>
+          </>
+        )}
+        {state === "off" && (
+          <>
+            <div className="text-sm text-zinc-200">
+              Get a notification when a rest ends, even with the phone locked. Needs a free Cloudflare account:{" "}
+              <a href="https://github.com/awright22/ppl-tracker/blob/main/timer-push/README.md" target="_blank" rel="noreferrer" className="font-semibold text-lime-300">setup steps</a>.
+            </div>
+            <input
+              aria-label="Cloudflare address"
+              type="url"
+              inputMode="url"
+              autoCapitalize="none"
+              autoCorrect="off"
+              placeholder="ppl-timer.….workers.dev"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              className="h-11 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 text-base text-zinc-100 outline-none"
+            />
+            <button disabled={busy || !url.trim()} onClick={turnOn} className={`text-lime-300 ${btn} ${url.trim() ? "" : "opacity-40"}`}>{busy ? "Turning on…" : "Turn on"}</button>
+          </>
+        )}
+        {state === "blocked" && <div className="text-sm text-zinc-200">Notifications are blocked. Allow them in the iPhone's Settings → Notifications → PPL.</div>}
+        {state === "unsupported" && <div className="text-sm text-zinc-200">To get a notification when a rest ends, open PPL from its Home Screen icon.</div>}
+      </div>
+    </div>
+  );
 }
 
 /* ---------- tab bar ---------- */
@@ -5496,7 +5603,7 @@ function WeightScreen({ config, weights, onLog, onDelete }) {
 
 /* ---------- settings ---------- */
 
-function SettingsScreen({ config, saveConfig, themeKey, index, weights, onStartDeload, loadSession, pushToast, onHealthSentAll }) {
+function SettingsScreen({ config, saveConfig, themeKey, index, weights, onStartDeload, loadSession, pushToast, onHealthSentAll, rests }) {
   const [mode, setMode] = useState("gym");
   const [day, setDay] = useState("push");
   const [editingId, setEditingId] = useState(null);
@@ -5603,6 +5710,8 @@ function SettingsScreen({ config, saveConfig, themeKey, index, weights, onStartD
           A workout with no activity for 3 hours finishes itself (or is discarded if nothing was logged).
         </div>
       </div>
+
+      <TimerAlerts pushToast={pushToast} rests={rests} />
 
       {(() => {
         const dl = deloadDue(index || [], config.rules, new Date());

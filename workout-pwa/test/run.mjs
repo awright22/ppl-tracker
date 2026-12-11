@@ -1763,6 +1763,27 @@ section("Apple Health: what's left to send");
   });
 }
 
+section("rest-timer alerts");
+{
+  const r = (id, until, extra = {}) => ({ id, until, total: 90, label: id.toUpperCase(), ...extra });
+  test("restAlerts: running timers only", () => {
+    const list = [r("a", 1000), r("b", 900, { doneAt: 1001 }), r("c", 60000), r("d", 90000, { doneAt: 1 })];
+    assert.deepEqual(T.restAlerts(list, false, 1000), [{ id: "c", label: "C", until: 60000 }]);
+  });
+  test("restAlerts: on screen, called off for the last 5 seconds", () => {
+    assert.equal(T.restAlerts([r("a", 10000)], true, 4999).length, 1);
+    assert.equal(T.restAlerts([r("a", 10000)], true, 5000).length, 0);
+    assert.equal(T.restAlerts([r("a", 10000)], false, 5000).length, 1);
+  });
+  const { tidyUrl } = await import("../src/push.js");
+  test("tidyUrl: a pasted Cloudflare address, with or without https", () => {
+    for (const t of ["ppl-timer.me.workers.dev", " https://ppl-timer.me.workers.dev/ ", "https://ppl-timer.me.workers.dev/x?y"]) {
+      assert.equal(tidyUrl(t), "https://ppl-timer.me.workers.dev");
+    }
+    for (const t of ["", null, "ppl timer", "pppl", "http://ppl-timer.me.workers.dev", "javascript:alert(1)"]) assert.equal(tidyUrl(t), null, t);
+  });
+}
+
 section("sheet backup status");
 {
   const { syncStatus, isNetworkError } = await import("../src/sync-status.js");
