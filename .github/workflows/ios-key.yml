@@ -1,0 +1,49 @@
+name: Check Apple key
+# Read-only: is each secret there, and does Apple accept the key? Prints no values.
+on:
+  push:
+    branches: [claude/upbeat-brown-w35vet]
+    paths: [".github/workflows/ios-key.yml"]
+permissions: { contents: read }
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      KEY: ${{ secrets.APP_STORE_KEY }}
+      KEY_ID: ${{ secrets.APP_STORE_KEY_ID }}
+      ISSUER: ${{ secrets.APP_STORE_ISSUER_ID }}
+      TEAM: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - run: pip install -q pyjwt cryptography
+      - shell: python
+        run: |
+          import json, os, re, time, urllib.error, urllib.request
+          import jwt
+          key, kid, iss, team = (os.environ[n] for n in ("KEY", "KEY_ID", "ISSUER", "TEAM"))
+          def say(name, ok): print("RESULT", name, "ok" if ok else "PROBLEM")
+          say("key text", key.strip().startswith("-----BEGIN PRIVATE KEY-----") and key.strip().endswith("-----END PRIVATE KEY-----"))
+          say("key id format", re.fullmatch(r"[A-Z0-9]{10}", kid))
+          say("issuer format", re.fullmatch(r"[0-9a-f-]{36}", iss))
+          say("team id format", re.fullmatch(r"[A-Z0-9]{10}", team))
+          say("team id differs from key id", team != kid)
+          now = int(time.time())
+          try:
+              token = jwt.encode({"iss": iss.strip(), "iat": now, "exp": now + 600, "aud": "appstoreconnect-v1"}, key.strip(), "ES256", {"kid": kid.strip()})
+          except Exception as e:
+              print("RESULT signing PROBLEM", type(e).__name__); raise SystemExit(1)
+          def get(path):
+              try:
+                  with urllib.request.urlopen(urllib.request.Request("https://api.appstoreconnect.apple.com/v1/" + path, headers={"Authorization": "Bearer " + token})) as r:
+                      return r.status, json.load(r)["data"]
+              except urllib.error.HTTPError as e:
+                  return e.code, []
+          code, apps = get("apps?filter[bundleId]=com.awright22.ppl")
+          print("RESULT apps", code, "app page exists" if apps else "no app page yet")
+          code, ids = get("bundleIds?filter[identifier]=com.awright22.ppl")
+          print("RESULT bundle ids", code, "registered" if ids else "not registered yet")
+          code, _ = get("certificates?limit=1")
+          print("RESULT certificates", code)
+          code, _ = get("users?limit=1") # Admin only
+          print("RESULT admin access", code)
+          if ids: say("team id matches", any(i["attributes"].get("seedId") == team for i in ids))
