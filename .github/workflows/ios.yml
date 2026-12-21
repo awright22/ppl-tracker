@@ -13,9 +13,14 @@ permissions: { contents: read }
 concurrency: { group: "ios-${{ github.ref }}", cancel-in-progress: true }
 
 jobs:
-  test:
+  app: # one job, so there's one wait for a Mac
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
+    env:
+      KEY: ${{ secrets.APP_STORE_KEY }} # the .p8 file's text
+      KEY_ID: ${{ secrets.APP_STORE_KEY_ID }}
+      ISSUER: ${{ secrets.APP_STORE_ISSUER_ID }}
+      TEAM: ${{ secrets.APPLE_TEAM_ID }}
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen && cd ios && xcodegen
@@ -38,23 +43,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: screenshots, path: shots, retention-days: 14 }
-
-  testflight:
-    needs: test
-    runs-on: macos-26
-    timeout-minutes: 45
-    env:
-      KEY: ${{ secrets.APP_STORE_KEY }} # the .p8 file's text
-      KEY_ID: ${{ secrets.APP_STORE_KEY_ID }}
-      ISSUER: ${{ secrets.APP_STORE_ISSUER_ID }}
-      TEAM: ${{ secrets.APPLE_TEAM_ID }}
-    steps:
-      - uses: actions/checkout@v4
-      - run: brew install xcodegen && cd ios && xcodegen
       # No signing here: a signed archive would need a registered iPhone, and
       # would make a new certificate every run. The stand-in signature only
       # carries the app's permissions to the export step, which signs for real.
       - name: Build
+        if: ${{ !cancelled() }} # worth knowing even when a test failed; nothing is sent then
         run: |
           set -o pipefail
           xcodebuild archive -project ios/PPL.xcodeproj -scheme PPL -destination generic/platform=iOS -archivePath PPL.xcarchive \

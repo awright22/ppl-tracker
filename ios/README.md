@@ -30,13 +30,13 @@ New repository secret**. Add four:
 The repo is public, but secrets aren't: nobody can read them back, and pull requests from
 other people don't get them.
 
-**3. First run.** **Actions → iPhone app → Run workflow**. It registers the app with Apple,
-then stops at the upload, because the app doesn't have a page in App Store Connect yet.
+**3. Register the app.** Under [Identifiers](https://developer.apple.com/account/resources/identifiers/list),
+add two App IDs: `com.awright22.ppl` with **HealthKit** checked, and `com.awright22.ppl.widget`.
 
 **4. Add that page.** App Store Connect → **Apps → + → New App**. Platform iOS, any name
 nobody else has used, bundle ID `com.awright22.ppl`, SKU `ppl`. It never gets published.
 
-**5. Run it again.** When it finishes, open the app's **TestFlight** tab, add an
+**5. Build it.** **Actions → iPhone app → Run workflow**. When it finishes, open the app's **TestFlight** tab, add an
 **Internal Testing** group with automatic distribution on, and add yourself.
 
 **6. On your phone**, install **TestFlight**, accept the invitation, and install PPL.
