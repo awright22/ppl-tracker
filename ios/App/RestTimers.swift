@@ -41,8 +41,15 @@ final class RestTimers: NSObject, UNUserNotificationCenterDelegate {
 
     func clearDelivered() { center.removeAllDeliveredNotifications() }
 
+    private func alertName(_ rest: RestAttributes.Rest) -> String { "rest-\(rest.id)" }
+
     private func scheduleAlerts(_ rests: [RestAttributes.Rest]) async {
-        center.removeAllPendingNotificationRequests()
+        // Only the ones that are gone. iOS removes in its own time, so clearing
+        // everything first can also wipe the alert added right after; adding
+        // one with the same name replaces it.
+        let keep = Set(rests.map(alertName))
+        let gone = await center.pendingNotificationRequests().map(\.identifier).filter { !keep.contains($0) }
+        if !gone.isEmpty { center.removePendingNotificationRequests(withIdentifiers: gone) }
         guard !rests.isEmpty else { return }
         // Asks once, at the first timer.
         guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
@@ -55,7 +62,7 @@ final class RestTimers: NSObject, UNUserNotificationCenterDelegate {
             content.sound = .default
             content.userInfo = ["exercise": rest.id]
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: wait, repeats: false)
-            try? await center.add(UNNotificationRequest(identifier: "rest-\(rest.id)", content: content, trigger: trigger))
+            try? await center.add(UNNotificationRequest(identifier: alertName(rest), content: content, trigger: trigger))
         }
     }
 

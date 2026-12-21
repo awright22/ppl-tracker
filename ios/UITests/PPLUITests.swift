@@ -37,21 +37,24 @@ final class PPLUITests: XCTestCase {
         allow.tap()
         shot("2 rest running")
 
-        // Shorten the rest to somewhere around 20-30 seconds.
+        // Shorten the rest, but leave time to lock the phone: simulators are slow.
         let less = web.buttons["−15"].firstMatch
         XCTAssertTrue(less.waitForExistence(timeout: 5))
-        for _ in 0..<4 { less.tap() }
+        for _ in 0..<2 { less.tap() }
         pause(1)
 
         XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
         pause(2)
         XCUIDevice.shared.press(.home) // wakes it to the lock screen
-        pause(2)
         shot("3 lock screen, counting")
 
-        let alert = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Rest done'")).firstMatch
-        XCTAssertTrue(alert.waitForExistence(timeout: 120), "alert on the lock screen")
+        // The alert, not the countdown, which reads "Rest done · DB Bench Press".
+        let alert = springboard.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS 'Rest done' AND NOT label CONTAINS 'Rest done ·'")).firstMatch
+        let rang = alert.waitForExistence(timeout: 120)
         shot("4 lock screen, done")
+        if !rang { print(springboard.debugDescription) }
+        XCTAssertTrue(rang, "alert on the lock screen")
 
         app.activate()
         pause(2)
