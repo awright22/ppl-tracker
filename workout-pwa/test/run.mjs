@@ -1763,6 +1763,13 @@ section("Apple Health: what's left to send");
   });
 }
 
+test("healthLifts: what the iPhone app saves, oldest first, runs and empty ones out", () => {
+  const ses = (id, day, extra = {}) => ({ id, date: iso(2026, 12, day, 9), endDate: iso(2026, 12, day, 10), dayType: "push", mode: "gym", exercises: [{ name: "DB Bench Press", sets: [{ weight: 70, reps: 10 }] }], ...extra });
+  const out = T.healthLifts([ses("b", 10), ses("a", 8, { mode: "calisthenics" }), ses("r", 9, { mode: "run" }), ses("e", 7, { exercises: [] })], []);
+  assert.deepEqual(out.map((l) => [l.id, l.start, l.minutes, l.functional]), [["a", +new Date(iso(2026, 12, 8, 9)), 60, true], ["b", +new Date(iso(2026, 12, 10, 9)), 60, false]]);
+  assert.ok(out.every((l) => l.calories > 0 && typeof l.name === "string"));
+});
+
 section("rest-timer alerts");
 {
   const r = (id, until, extra = {}) => ({ id, until, total: 90, label: id.toUpperCase(), ...extra });
