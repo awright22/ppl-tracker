@@ -1,0 +1,79 @@
+name: iPhone app
+# Tests the app, then (on main) sends it to TestFlight. Web changes don't need
+# this: the app loads the page from GitHub Pages.
+on:
+  push:
+    branches: [main, claude/upbeat-brown-w35vet]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+  schedule:
+    - cron: "23 9 1 * *" # TestFlight builds expire after 90 days, so make a fresh one monthly
+
+permissions: { contents: read }
+concurrency: { group: "ios-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && cd ios && xcodegen
+      - name: Test on a simulator
+        run: |
+          xcodebuild -version
+          python3 -m http.server 8123 -d docs >/dev/null 2>&1 &
+          SIM=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')][-1])")
+          xcrun simctl boot "$SIM"; xcrun simctl bootstatus "$SIM"
+          set -o pipefail
+          xcodebuild test -project ios/PPL.xcodeproj -scheme PPL -destination "id=$SIM" -resultBundlePath out/tests.xcresult CODE_SIGN_IDENTITY=- 2>&1 | tee out.log | grep -E "error|warning: .*ios/|Test Case|passed|failed|\*\*"
+      - name: Screenshots
+        if: always()
+        run: xcrun xcresulttool export attachments --path out/tests.xcresult --output-path shots || true; mv out.log shots/ || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: screenshots, path: shots, retention-days: 14 }
+
+  testflight:
+    needs: test
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      KEY: ${{ secrets.APP_STORE_KEY }} # the .p8 file's text
+      KEY_ID: ${{ secrets.APP_STORE_KEY_ID }}
+      ISSUER: ${{ secrets.APP_STORE_ISSUER_ID }}
+      TEAM: ${{ secrets.APPLE_TEAM_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && cd ios && xcodegen
+      # No signing here: a signed archive would need a registered iPhone, and
+      # would make a new certificate every run. The stand-in signature only
+      # carries the app's permissions to the export step, which signs for real.
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild archive -project ios/PPL.xcodeproj -scheme PPL -destination generic/platform=iOS -archivePath PPL.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=$(date -u +%Y%m%d%H%M) | grep -E "error|\*\*"
+          APP=PPL.xcarchive/Products/Applications/PPL.app
+          codesign --force --sign - "$APP/PlugIns/PPLWidget.appex"
+          codesign --force --sign - --entitlements ios/App/PPL.entitlements "$APP"
+          codesign -d --entitlements - "$APP"
+      - name: Sign and send to TestFlight
+        if: github.ref == 'refs/heads/main' && env.KEY != ''
+        run: |
+          mkdir -p ~/.private_keys
+          P8=~/.private_keys/AuthKey_$KEY_ID.p8
+          printf '%s\n' "$KEY" > "$P8"
+          trap 'rm -f "$P8"' EXIT
+          cat > export.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>export</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>$TEAM</string>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath PPL.xcarchive -exportPath ipa -exportOptionsPlist export.plist \
+            -allowProvisioningUpdates -authenticationKeyPath "$P8" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER"
+          xcrun altool --upload-app --type ios --file ipa/PPL.ipa --apiKey "$KEY_ID" --apiIssuer "$ISSUER"

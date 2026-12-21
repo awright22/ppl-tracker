@@ -1,2 +1,6 @@
 node_modules/
 .wrangler/
+ios/PPL.xcodeproj/
+ios/App/Info.plist
+ios/App/PPL.entitlements
+ios/Widget/Info.plist

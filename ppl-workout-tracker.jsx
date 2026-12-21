@@ -1435,11 +1435,21 @@ export function buildHealthPayload(session, weights) {
 // logged events stay out, as do sessions with no sets logged.
 export function buildHealthBackfill(sessions, weights) {
   const minPerSet = minutesPerSet(sessions);
-  const workouts = sessions
-    .filter((s) => s && !s.run && s.mode !== "event" && s.mode !== "run" && countSets(s.exercises || []) > 0)
-    .sort((a, b) => new Date(a.date) - new Date(b.date))
-    .map((s) => healthEntry(s, { weights, minPerSet }));
+  const workouts = liftsWithSets(sessions).map((s) => healthEntry(s, { weights, minPerSet }));
   return { count: workouts.length, payload: JSON.stringify({ workouts }) };
+}
+function liftsWithSets(sessions) {
+  return sessions
+    .filter((s) => s && !s.run && s.mode !== "event" && s.mode !== "run" && countSets(s.exercises || []) > 0)
+    .sort((a, b) => new Date(a.date) - new Date(b.date));
+}
+// The same, for the iPhone app, which talks to Health itself.
+export function healthLifts(sessions, weights) {
+  const minPerSet = minutesPerSet(sessions);
+  return liftsWithSets(sessions).map((s) => {
+    const { minutes, calories } = healthEntry(s, { weights, minPerSet });
+    return { id: s.id, name: dayPhrase(s.dayType), start: new Date(s.date).getTime(), minutes, calories, functional: s.mode === "calisthenics" };
+  });
 }
 
 /* What's still to be sent. The app can't read Health, so it goes by what it
@@ -1461,6 +1471,32 @@ export function healthHandoff(sessions, weights) {
 }
 
 const onIPhone = () => /iPhone|iPad|iPod/.test((typeof navigator !== "undefined" && navigator.userAgent) || "");
+
+// The iPhone app around this page (ios/), or null in a browser.
+const native = () => (typeof window !== "undefined" && window.__pplNative) || null;
+
+// Keep the screen on until the returned function is called.
+function holdAwake() {
+  const app = native();
+  if (app) return app.keepAwake();
+  let lock = null;
+  let released = false;
+  const acquire = async () => {
+    try {
+      if (navigator.wakeLock && document.visibilityState === "visible" && !released) {
+        lock = await navigator.wakeLock.request("screen");
+      }
+    } catch (e) { /* unsupported or denied */ }
+  };
+  acquire();
+  const onVis = () => { if (document.visibilityState === "visible") acquire(); };
+  document.addEventListener("visibilitychange", onVis);
+  return () => {
+    released = true;
+    document.removeEventListener("visibilitychange", onVis);
+    try { if (lock) lock.release(); } catch (e) { /* already released */ }
+  };
+}
 
 function runShortcut(name) {
   try {
@@ -1504,7 +1540,7 @@ function HealthLogButton({ session, weights, sent, onSend }) {
         className={`flex h-11 items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold active:bg-zinc-800 ${TRANS} ${sent ? "text-zinc-500" : "border border-zinc-700 text-zinc-200"}`}
       >
         {sent ? <Check size={16} className="text-lime-400" /> : <Heart size={16} className="text-lime-400" />}
-        {sent ? "Sent to Apple Health · send again" : "Send to Apple Health"}
+        {!sent ? "Send to Apple Health" : native() ? "In Apple Health" : "Sent to Apple Health · send again"}
       </button>
       {showRaw && (
         <textarea
@@ -1625,7 +1661,7 @@ function HealthSetup({ index, hc, loadSession }) {
           )}
         </div>
         <div className="sticky bottom-0 -mx-4 mt-4 border-t border-zinc-800 bg-black/90 px-4 pt-3 backdrop-blur" style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 0.75rem)" }}>
-          {n > 1 && <div className="pb-2 text-center text-xs text-zinc-500">Sending several uses your “Backfill Lifts” shortcut. Setup is in Settings.</div>}
+          {n > 1 && !native() && <div className="pb-2 text-center text-xs text-zinc-500">Sending several uses your “Backfill Lifts” shortcut. Setup is in Settings.</div>}
           <button
             disabled={!ready}
             onClick={() => hc.finishSetup([...picked.values()])}
@@ -1857,32 +1893,40 @@ export default function App() {
     const justDone = next.some((r) => r.doneAt && !rests.some((o) => o.id === r.id && o.doneAt));
     if (justDone && (!config || !config.ui || config.ui.sound !== false)) playChime(audioRef.current);
   }, [rests, tick]);
-  // Alerts for when the phone is locked (PWA only, and only once set up).
+  // Alerts for when the phone is locked: by the iPhone app, or by web push once set up.
   const alertsSent = useRef("[]");
   useEffect(() => {
     const send = () => {
-      if (typeof window === "undefined" || !window.__pplPush) return;
-      const alerts = restAlerts(rests, document.visibilityState === "visible");
+      const app = native();
+      if (!app && (typeof window === "undefined" || !window.__pplPush)) return;
+      // The app stays quiet by itself while it's on screen, so nothing is called off.
+      const alerts = restAlerts(rests, !app && document.visibilityState === "visible");
       const key = JSON.stringify(alerts);
       if (key === alertsSent.current) return;
       alertsSent.current = key;
-      window.__pplPush.sync(alerts);
+      if (app) app.timers(alerts.map((a) => ({ ...a, start: a.until - 1000 * rests.find((r) => r.id === a.id).total })));
+      else window.__pplPush.sync(alerts);
     };
     send();
     document.addEventListener("visibilitychange", send);
     return () => document.removeEventListener("visibilitychange", send);
   }, [rests, tick]);
   useEffect(() => {
-    if (typeof window === "undefined" || !window.__pplPush || !("serviceWorker" in navigator)) return undefined;
-    const onOpen = (e) => {
-      if (!e.data || e.data.type !== "ppl-open-exercise" || !draftRef.current) return;
+    if (typeof window === "undefined") return undefined;
+    const open = (id) => {
+      if (!draftRef.current) return;
       setTab("workout");
-      if (draftRef.current.exercises.some((x) => x.exerciseId === e.data.id)) setJumpTo(e.data.id);
+      if (draftRef.current.exercises.some((x) => x.exerciseId === id)) setJumpTo(id);
     };
+    const onNative = (e) => open(e.detail);
+    window.addEventListener("ppl-open-exercise", onNative);
+    if (!window.__pplPush || !("serviceWorker" in navigator)) return () => window.removeEventListener("ppl-open-exercise", onNative);
+    const onOpen = (e) => { if (e.data && e.data.type === "ppl-open-exercise") open(e.data.id); };
     const onShow = () => { if (document.visibilityState === "visible") window.__pplPush.clearShown(); };
     navigator.serviceWorker.addEventListener("message", onOpen);
     document.addEventListener("visibilitychange", onShow);
     return () => {
+      window.removeEventListener("ppl-open-exercise", onNative);
       navigator.serviceWorker.removeEventListener("message", onOpen);
       document.removeEventListener("visibilitychange", onShow);
     };
@@ -1900,23 +1944,7 @@ export default function App() {
   const keepAwake = !config || !config.ui || config.ui.keepAwake !== false;
   useEffect(() => {
     if (!hasDraft || !keepAwake) return undefined;
-    let lock = null;
-    let released = false;
-    const acquire = async () => {
-      try {
-        if (navigator.wakeLock && document.visibilityState === "visible" && !released) {
-          lock = await navigator.wakeLock.request("screen");
-        }
-      } catch (e) { /* unsupported or denied — timer still runs on wall clock */ }
-    };
-    acquire();
-    const onVis = () => { if (document.visibilityState === "visible") acquire(); };
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      released = true;
-      document.removeEventListener("visibilitychange", onVis);
-      try { if (lock) lock.release(); } catch (e) { /* already released */ }
-    };
+    return holdAwake();
   }, [hasDraft, keepAwake]);
 
   const draftRef = useRef(null);
@@ -1978,6 +2006,20 @@ export default function App() {
     setHealthState(healthRef.current);
     persist("health", healthRef.current, "Apple Health list");
   }, [persist]);
+
+  // iPhone app only: write lifts straight to Health. True if they're all in.
+  const saveToHealth = useCallback(async (sessions, weightLog) => {
+    const lifts = healthLifts(sessions, weightLog);
+    try {
+      const ids = await native().healthSave(lifts);
+      updateHealth((h) => withQueued(h, ids, false));
+      pushToast(lifts.length === 1 ? "Added to Apple Health" : `${lifts.length} workouts added to Apple Health`, { tone: "success" });
+      return true;
+    } catch (e) {
+      pushToast(`Not in Apple Health: ${(e && e.message) || e}`, { tone: "error", ttl: 8000 });
+      return false;
+    }
+  }, [pushToast, updateHealth]);
 
   /* --- boot --- */
   useEffect(() => {
@@ -2316,7 +2358,8 @@ export default function App() {
     // Finish also sends the workout to Health. The copy has to start here, inside
     // the tap: iOS refuses it later. Not for an auto-finish (no tap), or a
     // reopened workout Health already has (it would be logged twice).
-    const autoSend = onIPhone() && !opts.endAt && !d.inHealth && !(config && config.ui && config.ui.healthOnFinish === false);
+    // The iPhone app has none of those limits, and saves it further down.
+    const autoSend = !native() && onIPhone() && !opts.endAt && !d.inHealth && !(config && config.ui && config.ui.healthOnFinish === false);
     const copying = autoSend
       ? copyToClipboard(buildHealthPayload(session, withStartWeight(weights, index, config && config.healthStartWeight)))
       : Promise.resolve(false);
@@ -2391,7 +2434,12 @@ export default function App() {
     if (prNames.length > 0) {
       pushToast(`🎉 PR: ${prNames.slice(0, 2).join(", ")}${prNames.length > 2 ? ` +${prNames.length - 2}` : ""}`, { tone: "success", ttl: 6500 });
     }
-    if (!d.inHealth) {
+    if (native()) {
+      updateHealth((h) => withQueued(h, [d.id], true));
+      if (!config || !config.ui || config.ui.healthOnFinish !== false) {
+        await saveToHealth([session], withStartWeight(weights, index, config && config.healthStartWeight));
+      }
+    } else if (!d.inHealth) {
       updateHealth((h) => withQueued(h, [d.id], true));
       if (await copying) {
         updateHealth((h) => withQueued(h, [d.id], false));
@@ -2399,7 +2447,7 @@ export default function App() {
         runShortcut("Log Lift"); // last: this leaves the app
       }
     }
-  }, [config, index, persist, pushToast, setDraft, updateHealth, weights]);
+  }, [config, index, persist, pushToast, saveToHealth, setDraft, updateHealth, weights]);
 
   /* --- auto-finish workouts left open too long --- */
   const maybeAutoFinish = useCallback(() => {
@@ -2727,7 +2775,25 @@ export default function App() {
   const themeKey = config && config.ui && config.ui.theme === "dark" ? "dark" : "paper";
   const activeTheme = THEMES[themeKey];
   const css = useMemo(() => themeCss(THEMES[themeKey]), [themeKey]);
+  // iPhone app only: list the lifts Health doesn't have. If Health shows nothing
+  // at all, that may just be a refused permission, so ask instead of guessing.
+  const findMissing = async () => {
+    try {
+      const lifts = healthLifts((await Promise.all(index.filter(isLiftEntry).map((e) => loadSession(e.id)))).filter(Boolean), healthWeights);
+      const { found, readable } = await native().healthFind(lifts);
+      if (!readable) { setHealthSetup(true); return; }
+      const missing = lifts.map((l) => l.id).filter((id) => !found.includes(id));
+      updateHealth(() => ({ queue: missing, asked: true }));
+      pushToast(missing.length === 0 ? "All your workouts are in Apple Health" : `${missing.length} not in Apple Health. See the Workout tab`, { tone: "success" });
+    } catch (e) {
+      pushToast(`Couldn't check Apple Health: ${(e && e.message) || e}`, { tone: "error", ttl: 8000 });
+    }
+  };
   const sendToHealth = async (sessions) => {
+    if (native()) {
+      await saveToHealth(sessions, healthWeights);
+      return true; // a failure says why itself; there's no text to copy instead
+    }
     const { shortcut, payload } = healthHandoff(sessions, healthWeights);
     if (!(await copyToClipboard(payload))) {
       pushToast("Couldn't reach the clipboard", { tone: "error" });
@@ -2749,7 +2815,7 @@ export default function App() {
     putBack: () => { updateHealth((h) => withQueued(h, justSent, true)); setJustSent(null); },
     dismissSent: () => setJustSent(null),
     markAllSent: () => updateHealth((h) => ({ ...h, queue: [] })),
-    openSetup: () => setHealthSetup(true),
+    openSetup: () => (native() ? findMissing() : setHealthSetup(true)),
     closeSetup: () => setHealthSetup(false),
     finishSetup: (sessions) => {
       setHealthSetup(false);
@@ -2769,6 +2835,7 @@ export default function App() {
       document.body.style.background = activeTheme.page;
       const m = document.querySelector('meta[name="theme-color"]');
       if (m) m.setAttribute("content", activeTheme.page);
+      if (native()) native().theme(themeKey === "dark");
     } catch (e) { /* non-browser */ }
   }, [activeTheme]);
 
@@ -2835,7 +2902,7 @@ export default function App() {
           <WeightScreen config={config} weights={weights} onLog={logWeight} onDelete={deleteWeight} />
         )}
         {tab === "settings" && (
-          <SettingsScreen config={config} saveConfig={saveConfig} themeKey={themeKey} index={index} weights={healthWeights} onStartDeload={startDeloadWeek} loadSession={loadSession} pushToast={pushToast} onHealthSentAll={() => updateHealth(() => ({ queue: [], asked: true }))} rests={rests} />
+          <SettingsScreen config={config} saveConfig={saveConfig} themeKey={themeKey} index={index} weights={healthWeights} onStartDeload={startDeloadWeek} loadSession={loadSession} pushToast={pushToast} onFindMissing={findMissing} onHealthSentAll={() => updateHealth(() => ({ queue: [], asked: true }))} rests={rests} />
         )}
       </div>
 
@@ -2919,6 +2986,19 @@ function useBackupStatus() {
     return () => window.removeEventListener("ppl-sync", update);
   }, []);
   return status;
+}
+
+/* Settings, iPhone app: nothing to set up, so this only speaks up if alerts are blocked. */
+function NativeAlerts() {
+  const [blocked, setBlocked] = useState(false);
+  useEffect(() => {
+    const check = () => native().alertsBlocked().then(setBlocked);
+    check();
+    document.addEventListener("visibilitychange", check); // back from the phone's own settings
+    return () => document.removeEventListener("visibilitychange", check);
+  }, []);
+  if (!blocked) return null;
+  return <div className="rounded-2xl border border-amber-400 bg-zinc-900 p-4 text-sm text-zinc-200">Timer alerts are blocked. Allow them in the iPhone's Settings → Apps → PPL → Notifications.</div>;
 }
 
 /* Settings: rest-timer alerts on a locked phone. Absent in the artifact preview. */
@@ -5060,23 +5140,7 @@ function RunOverlay({ mode, mobility, index, onSave, onClose, pushToast }) {
   const runningNow = phase === "tracking" || phase === "paused";
   useEffect(() => {
     if (!runningNow) return undefined;
-    let lock = null;
-    let released = false;
-    const acquire = async () => {
-      try {
-        if (navigator.wakeLock && document.visibilityState === "visible" && !released) {
-          lock = await navigator.wakeLock.request("screen");
-        }
-      } catch (e) { /* unsupported — user keeps the screen on themselves */ }
-    };
-    acquire();
-    const onVis = () => { if (document.visibilityState === "visible") acquire(); };
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      released = true;
-      document.removeEventListener("visibilitychange", onVis);
-      try { if (lock) lock.release(); } catch (e) { /* already released */ }
-    };
+    return holdAwake();
   }, [runningNow]);
 
   useEffect(() => () => {
@@ -5603,7 +5667,7 @@ function WeightScreen({ config, weights, onLog, onDelete }) {
 
 /* ---------- settings ---------- */
 
-function SettingsScreen({ config, saveConfig, themeKey, index, weights, onStartDeload, loadSession, pushToast, onHealthSentAll, rests }) {
+function SettingsScreen({ config, saveConfig, themeKey, index, weights, onStartDeload, loadSession, pushToast, onFindMissing, onHealthSentAll, rests }) {
   const [mode, setMode] = useState("gym");
   const [day, setDay] = useState("push");
   const [editingId, setEditingId] = useState(null);
@@ -5644,6 +5708,14 @@ function SettingsScreen({ config, saveConfig, themeKey, index, weights, onStartD
     setEditingId(id);
   };
 
+  const startWeight = (
+    <div className="flex items-center justify-between gap-3">
+      <div className="text-xs text-zinc-500">
+        Weight at your first workout — calories for sessions before your first weigh-in use a straight line from this to that weigh-in. 0 = off.
+      </div>
+      <Stepper small value={Number(config.healthStartWeight) || 0} onChange={(v) => saveConfig({ ...config, healthStartWeight: Number(v) > 0 ? Number(v) : undefined })} step={1} min={0} max={600} unit="lb" />
+    </div>
+  );
   return (
     <div className="flex flex-col gap-4">
       <header className="pt-2">
@@ -5711,7 +5783,7 @@ function SettingsScreen({ config, saveConfig, themeKey, index, weights, onStartD
         </div>
       </div>
 
-      <TimerAlerts pushToast={pushToast} rests={rests} />
+      {native() ? <NativeAlerts /> : <TimerAlerts pushToast={pushToast} rests={rests} />}
 
       {(() => {
         const dl = deloadDue(index || [], config.rules, new Date());
@@ -5796,42 +5868,51 @@ function SettingsScreen({ config, saveConfig, themeKey, index, weights, onStartD
         <Plus size={18} /> Add exercise to {day === "core" ? "Core" : DAY_LABEL[day]}{mode === "calisthenics" ? " (bodyweight)" : ""}
       </button>
 
-      <div className="mt-2 flex flex-col gap-2 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
-        <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
-          <Heart size={16} className="text-lime-400" /> Apple Health (one-time setup)
-        </div>
-        <ol className="flex list-decimal flex-col gap-1 pl-4 text-xs text-zinc-500">
-          <li>In the Shortcuts app, create a shortcut named <span className="font-semibold text-zinc-300">Log Lift</span>.</li>
-          <li>Add <span className="font-semibold text-zinc-300">Get Clipboard</span>.</li>
-          <li>Add three <span className="font-semibold text-zinc-300">Get Dictionary Value</span> steps — keys <span className="font-semibold text-zinc-300">startDate</span>, <span className="font-semibold text-zinc-300">minutes</span>, <span className="font-semibold text-zinc-300">calories</span> — each reading from the Clipboard (solid bubble, not pale).</li>
-          <li>Add <span className="font-semibold text-zinc-300">Log Workout</span> — <span className="font-semibold text-zinc-300">Traditional Strength Training</span>, Date = startDate value, Duration = minutes value (unit: minutes), Calories = calories value, Distance = 0. Calories and Distance are required.</li>
-          <li>Use the separate lookup steps — a dictionary bubble with a key typed into it reads values wrong.</li>
-          <li>Tapping <span className="font-semibold text-zinc-300">Finish</span> then runs Log Lift for you. Anything missed shows on the Workout and History tabs.</li>
-        </ol>
-        <div className="text-xs text-zinc-600">
-          Artifacts can't talk to HealthKit directly, so the shortcut is the bridge. Logged workouts count toward your Exercise ring. Sets and reps stay here — Health only stores the session.
-        </div>
-      </div>
-
-      <div className="flex flex-col gap-2 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
-        <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
-          <Heart size={16} className="text-lime-400" /> Backfill past lifts to Health
-        </div>
-        <ol className="flex list-decimal flex-col gap-1 pl-4 text-xs text-zinc-500">
-          <li>Duplicate Log Lift and name the copy <span className="font-semibold text-zinc-300">Backfill Lifts</span>.</li>
-          <li>After Get Clipboard, add <span className="font-semibold text-zinc-300">Get Dictionary Value</span> for key <span className="font-semibold text-zinc-300">workouts</span>.</li>
-          <li>Add <span className="font-semibold text-zinc-300">Repeat with Each</span> on that value, and drag everything below it (the three lookups and Log Workout) inside the loop.</li>
-          <li>Point all three lookups at <span className="font-semibold text-zinc-300">Repeat Item</span> instead of the Clipboard, and delete any Stop and Output step — it ends the loop after one workout.</li>
-          <li>Tap Prepare, then Send. Run it once — sending again logs every workout twice.</li>
-        </ol>
-        <div className="flex items-center justify-between gap-3">
-          <div className="text-xs text-zinc-500">
-            Weight at your first workout — calories for sessions before your first weigh-in use a straight line from this to that weigh-in. 0 = off.
+      {native() ? (
+        <div className="mt-2 flex flex-col gap-3 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
+          <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+            <Heart size={16} className="text-lime-400" /> Apple Health
           </div>
-          <Stepper small value={Number(config.healthStartWeight) || 0} onChange={(v) => saveConfig({ ...config, healthStartWeight: Number(v) > 0 ? Number(v) : undefined })} step={1} min={0} max={600} unit="lb" />
+          {startWeight}
+          <button onClick={onFindMissing} className={`h-11 rounded-xl border border-zinc-700 px-4 text-sm font-semibold text-zinc-200 active:bg-zinc-800 ${TRANS}`}>
+            Check for missing workouts
+          </button>
         </div>
-        <HealthBackfill index={index} weights={weights} loadSession={loadSession} pushToast={pushToast} onSentAll={onHealthSentAll} />
-      </div>
+      ) : (
+        <>
+          <div className="mt-2 flex flex-col gap-2 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+              <Heart size={16} className="text-lime-400" /> Apple Health (one-time setup)
+            </div>
+            <ol className="flex list-decimal flex-col gap-1 pl-4 text-xs text-zinc-500">
+              <li>In the Shortcuts app, create a shortcut named <span className="font-semibold text-zinc-300">Log Lift</span>.</li>
+              <li>Add <span className="font-semibold text-zinc-300">Get Clipboard</span>.</li>
+              <li>Add three <span className="font-semibold text-zinc-300">Get Dictionary Value</span> steps — keys <span className="font-semibold text-zinc-300">startDate</span>, <span className="font-semibold text-zinc-300">minutes</span>, <span className="font-semibold text-zinc-300">calories</span> — each reading from the Clipboard (solid bubble, not pale).</li>
+              <li>Add <span className="font-semibold text-zinc-300">Log Workout</span> — <span className="font-semibold text-zinc-300">Traditional Strength Training</span>, Date = startDate value, Duration = minutes value (unit: minutes), Calories = calories value, Distance = 0. Calories and Distance are required.</li>
+              <li>Use the separate lookup steps — a dictionary bubble with a key typed into it reads values wrong.</li>
+              <li>Tapping <span className="font-semibold text-zinc-300">Finish</span> then runs Log Lift for you. Anything missed shows on the Workout and History tabs.</li>
+            </ol>
+            <div className="text-xs text-zinc-600">
+              Artifacts can't talk to HealthKit directly, so the shortcut is the bridge. Logged workouts count toward your Exercise ring. Sets and reps stay here — Health only stores the session.
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
+            <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
+              <Heart size={16} className="text-lime-400" /> Backfill past lifts to Health
+            </div>
+            <ol className="flex list-decimal flex-col gap-1 pl-4 text-xs text-zinc-500">
+              <li>Duplicate Log Lift and name the copy <span className="font-semibold text-zinc-300">Backfill Lifts</span>.</li>
+              <li>After Get Clipboard, add <span className="font-semibold text-zinc-300">Get Dictionary Value</span> for key <span className="font-semibold text-zinc-300">workouts</span>.</li>
+              <li>Add <span className="font-semibold text-zinc-300">Repeat with Each</span> on that value, and drag everything below it (the three lookups and Log Workout) inside the loop.</li>
+              <li>Point all three lookups at <span className="font-semibold text-zinc-300">Repeat Item</span> instead of the Clipboard, and delete any Stop and Output step — it ends the loop after one workout.</li>
+              <li>Tap Prepare, then Send. Run it once — sending again logs every workout twice.</li>
+            </ol>
+            {startWeight}
+            <HealthBackfill index={index} weights={weights} loadSession={loadSession} pushToast={pushToast} onSentAll={onHealthSentAll} />
+          </div>
+        </>
+      )}
 
       <div className="mt-4 flex flex-col gap-2 border-t border-zinc-800 pt-4">
         <button

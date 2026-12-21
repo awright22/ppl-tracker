@@ -1,0 +1,73 @@
+import XCTest
+
+/// A workout from start to finish on the simulator, with the page served by the
+/// build machine: lock screen countdown, alert, Apple Health.
+final class PPLUITests: XCTestCase {
+    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+
+    private func shot(_ name: String) {
+        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        image.name = name
+        image.lifetime = .keepAlways
+        add(image)
+    }
+
+    private func pause(_ seconds: TimeInterval) { _ = XCTWaiter.wait(for: [expectation(description: "pause")], timeout: seconds) }
+
+    func testWorkout() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["PPL_URL"] = "http://localhost:8123/"
+        app.launch()
+        let web = app.webViews.firstMatch
+
+        let start = web.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Start '")).firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 60), "home screen")
+        shot("1 home")
+        start.tap()
+
+        let log = web.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Log set' OR label BEGINSWITH 'Log an'")).firstMatch
+        XCTAssertTrue(log.waitForExistence(timeout: 10), "logging screen")
+        log.tap()
+
+        let allow = springboard.buttons["Allow"]
+        XCTAssertTrue(allow.waitForExistence(timeout: 10), "asks to send alerts")
+        allow.tap()
+        shot("2 rest running")
+
+        // Shorten the rest to somewhere around 20-30 seconds.
+        let less = web.buttons["−15"].firstMatch
+        XCTAssertTrue(less.waitForExistence(timeout: 5))
+        for _ in 0..<4 { less.tap() }
+        pause(1)
+
+        XCUIDevice.shared.perform(NSSelectorFromString("pressLockButton"))
+        pause(2)
+        XCUIDevice.shared.press(.home) // wakes it to the lock screen
+        pause(2)
+        shot("3 lock screen, counting")
+
+        let alert = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Rest done'")).firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 120), "alert on the lock screen")
+        shot("4 lock screen, done")
+
+        app.activate()
+        pause(2)
+        let finish = web.buttons["Finish"].firstMatch
+        XCTAssertTrue(finish.waitForExistence(timeout: 15))
+        finish.tap()
+        let sure = web.buttons["Sure?"].firstMatch
+        XCTAssertTrue(sure.waitForExistence(timeout: 5))
+        sure.tap()
+
+        let all = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Turn On All'")).firstMatch
+        XCTAssertTrue(all.waitForExistence(timeout: 20), "asks for Apple Health")
+        shot("5 health permission")
+        all.tap()
+        app.buttons["Allow"].firstMatch.tap()
+        let added = web.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Added to Apple Health'")).firstMatch
+        let ok = added.waitForExistence(timeout: 15)
+        shot("6 finished")
+        XCTAssertTrue(ok, "saved to Health")
+    }
+}
