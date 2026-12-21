@@ -57,7 +57,7 @@ targets:
   PPLUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [UITests]
+    sources: [{ path: UITests, excludes: ["*.py"] }]
     dependencies: [{ target: PPL }]
     settings: { base: { GENERATE_INFOPLIST_FILE: true } }
 schemes:

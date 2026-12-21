@@ -22,14 +22,19 @@ jobs:
       - name: Test on a simulator
         run: |
           xcodebuild -version
-          python3 -m http.server 8123 -d docs >/dev/null 2>&1 &
           SIM=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')][-1])")
           xcrun simctl boot "$SIM"; xcrun simctl bootstatus "$SIM"
+          mkdir -p shots
+          python3 ios/UITests/host.py "$SIM" docs shots &
           set -o pipefail
           xcodebuild test -project ios/PPL.xcodeproj -scheme PPL -destination "id=$SIM" -resultBundlePath out/tests.xcresult CODE_SIGN_IDENTITY=- 2>&1 | tee out.log | grep -E "error|warning: .*ios/|Test Case|passed|failed|\*\*"
-      - name: Screenshots
+      - name: Screenshots as text (for reading from the log)
         if: always()
-        run: xcrun xcresulttool export attachments --path out/tests.xcresult --output-path shots || true; mv out.log shots/ || true
+        run: |
+          for f in shots/*.jpg; do
+            sips -Z 900 -s formatOptions 60 "$f" --out small.jpg >/dev/null && echo "SHOT $(basename "$f" .jpg)|$(base64 -i small.jpg)"
+          done
+          mv out.log shots/ || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: screenshots, path: shots, retention-days: 14 }

@@ -6,10 +6,12 @@ final class PPLUITests: XCTestCase {
     private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
     private func shot(_ name: String) {
-        let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        image.name = name
-        image.lifetime = .keepAlways
-        add(image)
+        // Taken by host.py: the simulator's own screenshots time out on build machines.
+        var request = URLRequest(url: URL(string: "http://localhost:8123/")!.appending(path: name))
+        request.httpMethod = "POST"
+        let done = expectation(description: name)
+        URLSession.shared.dataTask(with: request) { _, _, _ in done.fulfill() }.resume()
+        wait(for: [done], timeout: 40)
     }
 
     private func pause(_ seconds: TimeInterval) { _ = XCTWaiter.wait(for: [expectation(description: "pause")], timeout: seconds) }
