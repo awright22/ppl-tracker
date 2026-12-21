@@ -1,12 +1,12 @@
-name: Check Apple key
-# Read-only: is each secret there, and does Apple accept the key? Prints no values.
+name: Register the app with Apple
+# One-time: the app's and the countdown's IDs, with Apple Health on. Safe to repeat.
 on:
   push:
     branches: [claude/upbeat-brown-w35vet]
     paths: [".github/workflows/ios-key.yml"]
 permissions: { contents: read }
 jobs:
-  check:
+  register:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
@@ -18,32 +18,29 @@ jobs:
       - run: pip install -q pyjwt cryptography
       - shell: python
         run: |
-          import json, os, re, time, urllib.error, urllib.request
+          import json, os, time, urllib.error, urllib.request
           import jwt
-          key, kid, iss, team = (os.environ[n] for n in ("KEY", "KEY_ID", "ISSUER", "TEAM"))
-          def say(name, ok): print("RESULT", name, "ok" if ok else "PROBLEM")
-          say("key text", key.strip().startswith("-----BEGIN PRIVATE KEY-----") and key.strip().endswith("-----END PRIVATE KEY-----"))
-          say("key id format", re.fullmatch(r"[A-Z0-9]{10}", kid))
-          say("issuer format", re.fullmatch(r"[0-9a-f-]{36}", iss))
-          say("team id format", re.fullmatch(r"[A-Z0-9]{10}", team))
-          say("team id differs from key id", team != kid)
           now = int(time.time())
-          try:
-              token = jwt.encode({"iss": iss.strip(), "iat": now, "exp": now + 600, "aud": "appstoreconnect-v1"}, key.strip(), "ES256", {"kid": kid.strip()})
-          except Exception as e:
-              print("RESULT signing PROBLEM", type(e).__name__); raise SystemExit(1)
-          def get(path):
+          token = jwt.encode({"iss": os.environ["ISSUER"].strip(), "iat": now, "exp": now + 600, "aud": "appstoreconnect-v1"},
+                             os.environ["KEY"].strip(), "ES256", {"kid": os.environ["KEY_ID"].strip()})
+          def call(path, data=None):
+              req = urllib.request.Request("https://api.appstoreconnect.apple.com/v1/" + path, headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
+                                           data=json.dumps({"data": data}).encode() if data else None)
               try:
-                  with urllib.request.urlopen(urllib.request.Request("https://api.appstoreconnect.apple.com/v1/" + path, headers={"Authorization": "Bearer " + token})) as r:
-                      return r.status, json.load(r)["data"]
+                  with urllib.request.urlopen(req) as r: return json.load(r)["data"]
               except urllib.error.HTTPError as e:
-                  return e.code, []
-          code, apps = get("apps?filter[bundleId]=com.awright22.ppl")
-          print("RESULT apps", code, "app page exists" if apps else "no app page yet")
-          code, ids = get("bundleIds?filter[identifier]=com.awright22.ppl")
-          print("RESULT bundle ids", code, "registered" if ids else "not registered yet")
-          code, _ = get("certificates?limit=1")
-          print("RESULT certificates", code)
-          code, _ = get("users?limit=1") # Admin only
-          print("RESULT admin access", code)
-          if ids: say("team id matches", any(i["attributes"].get("seedId") == team for i in ids))
+                  for err in json.load(e).get("errors", []): print("RESULT PROBLEM", e.code, err.get("code"), err.get("title"))
+                  raise SystemExit(1)
+          def find(identifier):
+              return next((i for i in call("bundleIds?limit=200&filter[identifier]=" + identifier) if i["attributes"]["identifier"] == identifier), None)
+          for identifier, name in (("com.awright22.ppl", "PPL"), ("com.awright22.ppl.widget", "PPL rest countdown")):
+              if not find(identifier):
+                  call("bundleIds", {"type": "bundleIds", "attributes": {"identifier": identifier, "name": name, "platform": "IOS"}})
+              print("RESULT registered", bool(find(identifier)), identifier)
+          app = find("com.awright22.ppl")
+          def on(): return [c["attributes"]["capabilityType"] for c in call(f"bundleIds/{app['id']}/bundleIdCapabilities")]
+          if "HEALTHKIT" not in on():
+              call("bundleIdCapabilities", {"type": "bundleIdCapabilities", "attributes": {"capabilityType": "HEALTHKIT"},
+                   "relationships": {"bundleId": {"data": {"type": "bundleIds", "id": app["id"]}}}})
+          print("RESULT capabilities", sorted(on()))
+          print("RESULT team id matches", app["attributes"].get("seedId") == os.environ["TEAM"])
