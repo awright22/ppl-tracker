@@ -66,7 +66,8 @@ final class PPLUITests: XCTestCase {
         XCTAssertTrue(finish.waitForExistence(timeout: 15))
         // Finish asks "Sure?" for 3.6 seconds, which a slow simulator can miss, so
         // tap the same spot twice in a row, and again if that was still too slow.
-        let spot = finish.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // A point on the screen, not the button: its name changes to "Sure?".
+        let spot = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: finish.frame.midX, dy: finish.frame.midY))
         let all = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Turn On All'")).firstMatch
         var asked = false
         for _ in 0..<4 where !asked {
