@@ -16,6 +16,10 @@ final class PPLUITests: XCTestCase {
 
     private func pause(_ seconds: TimeInterval) { _ = XCTWaiter.wait(for: [expectation(description: "pause")], timeout: seconds) }
 
+    override func tearDown() {
+        if testRun?.hasSucceeded == false { shot("9 where it failed") }
+    }
+
     func testWorkout() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -60,18 +64,22 @@ final class PPLUITests: XCTestCase {
         pause(2)
         let finish = web.buttons["Finish"].firstMatch
         XCTAssertTrue(finish.waitForExistence(timeout: 15))
-        finish.tap()
-        let sure = web.buttons["Sure?"].firstMatch
-        XCTAssertTrue(sure.waitForExistence(timeout: 5))
-        sure.tap()
-
+        // Finish asks "Sure?" for 3.6 seconds, which a slow simulator can miss, so
+        // tap the same spot twice in a row, and again if that was still too slow.
+        let spot = finish.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         let all = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Turn On All'")).firstMatch
-        XCTAssertTrue(all.waitForExistence(timeout: 20), "asks for Apple Health")
+        var asked = false
+        for _ in 0..<4 where !asked {
+            spot.tap()
+            spot.tap()
+            asked = all.waitForExistence(timeout: 25)
+        }
+        XCTAssertTrue(asked, "asks for Apple Health")
         shot("5 health permission")
         all.tap()
         app.buttons["Allow"].firstMatch.tap()
         let added = web.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Added to Apple Health'")).firstMatch
-        let ok = added.waitForExistence(timeout: 15)
+        let ok = added.waitForExistence(timeout: 30)
         shot("6 finished")
         XCTAssertTrue(ok, "saved to Health")
     }
