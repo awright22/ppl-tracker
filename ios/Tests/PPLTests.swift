@@ -14,12 +14,15 @@ final class PPLTests: XCTestCase {
         let web = page.webView
         func js(_ code: String) async throws -> Any? { try await web.callAsyncJavaScript(code, contentWorld: .page) }
 
+        // A fresh simulator can be without a network for a while. The app then
+        // shows "Try again", so do what a person would.
         var loaded = false
-        for _ in 0..<60 where !loaded {
+        for second in 0..<180 where !loaded {
             try await Task.sleep(for: .seconds(1))
+            if page.failed { print("no connection after \(second)s, trying again"); page.load() }
             loaded = (try? await js("return document.querySelectorAll('button').length > 3")) as? Bool ?? false
         }
-        XCTAssertTrue(loaded, "page loads")
+        XCTAssertTrue(loaded, "page loads (at \(web.url?.absoluteString ?? "nothing"), loading: \(web.isLoading))")
         let workers = try await js("return 'serviceWorker' in navigator && !!(await navigator.serviceWorker.ready).active") as? Bool
         XCTAssertEqual(workers, true, "works offline")
         let info = try await js("return await window.webkit.messageHandlers.ppl.postMessage({ type: 'info' })") as? [String: Any]
