@@ -9,9 +9,9 @@ final class PPLUITests: XCTestCase {
         // Taken by host.py: the simulator's own screenshots time out on build machines.
         var request = URLRequest(url: URL(string: "http://localhost:8123/")!.appending(path: name))
         request.httpMethod = "POST"
-        let done = expectation(description: name)
+        let done = XCTestExpectation(description: name)
         URLSession.shared.dataTask(with: request) { _, _, _ in done.fulfill() }.resume()
-        wait(for: [done], timeout: 40)
+        _ = XCTWaiter.wait(for: [done], timeout: 40) // a slow picture isn't a failed test
     }
 
     private func pause(_ seconds: TimeInterval) { _ = XCTWaiter.wait(for: [expectation(description: "pause")], timeout: seconds) }
