@@ -68,6 +68,11 @@ jobs:
           xcodebuild archive -project ios/PPL.xcodeproj -scheme PPL -destination generic/platform=iOS -archivePath PPL.xcarchive \
             CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION=$(date -u +%Y%m%d%H%M) | grep -E "error|\*\*"
           APP=PPL.xcarchive/Products/Applications/PPL.app
+          for x in "$APP" "$APP/PlugIns/PPLWidget.appex"; do # Apple rejects an iPad app that only does portrait
+            FAMILY=$(plutil -extract UIDeviceFamily json -o - "$x/Info.plist")
+            echo "$(basename "$x") device family: $FAMILY"
+            if [ "$FAMILY" != "[1]" ]; then echo "error: should be iPhone only"; exit 1; fi
+          done
           codesign --force --sign - "$APP/PlugIns/PPLWidget.appex"
           codesign --force --sign - --entitlements ios/App/PPL.entitlements "$APP"
           codesign -d --entitlements - "$APP"
