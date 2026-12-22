@@ -24,7 +24,9 @@ struct PPLApp: App {
             .preferredColorScheme(page.dark ? .dark : .light) // status bar text follows the app's theme
         }
         .onChange(of: phase) { _, now in
-            if now == .active { RestTimers.shared.clearDelivered() }
+            guard now == .active else { return }
+            RestTimers.shared.clearDelivered()
+            if page.failed { page.load() } // maybe there's a connection now
         }
     }
 }

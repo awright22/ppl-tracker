@@ -28,11 +28,26 @@ jobs:
         run: |
           xcodebuild -version
           SIM=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')][-1])")
-          xcrun simctl boot "$SIM"; xcrun simctl bootstatus "$SIM"
           mkdir -p shots
-          python3 ios/UITests/host.py "$SIM" docs shots &
           set -o pipefail
-          xcodebuild test -project ios/PPL.xcodeproj -scheme PPL -destination "id=$SIM" -resultBundlePath out/tests.xcresult CODE_SIGN_IDENTITY=- 2>&1 | tee out.log | grep -E "error|warning: .*ios/|Test Case|passed|failed|\*\*"
+          XCODE=(-project ios/PPL.xcodeproj -scheme PPL -destination "id=$SIM")
+          # Compile before starting the simulator: together they overload the machine.
+          xcodebuild build-for-testing "${XCODE[@]}" CODE_SIGN_IDENTITY=- 2>&1 | grep -E "error|warning: .*ios/|\*\*"
+          python3 ios/UITests/host.py "$SIM" docs shots &
+          for try in 1 2 3; do
+            xcrun simctl boot "$SIM"; xcrun simctl bootstatus "$SIM" > /dev/null
+            for _ in {1..18}; do # up to 3 minutes for a new simulator to settle
+              LOAD=$(sysctl -n vm.loadavg | awk '{print int($2)}')
+              if [ "$LOAD" -lt "$(sysctl -n hw.ncpu)" ]; then break; fi
+              sleep 10
+            done
+            echo "Try $try, load $LOAD"
+            if xcodebuild test-without-building "${XCODE[@]}" -resultBundlePath "out/tests-$try.xcresult" 2>&1 | tee out.log | grep -E "error|Test Case|passed|failed|no connection|\*\*"; then exit 0; fi
+            # Only when the test tool itself never started. A failed check is final.
+            if ! grep -q "failed to initialize for UI testing" out.log; then exit 1; fi
+            xcrun simctl shutdown "$SIM"
+          done
+          exit 1
       - name: Screenshots as text (for reading from the log)
         if: always()
         run: |
