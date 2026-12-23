@@ -3,25 +3,30 @@ name: iPhone app
 # this: the app loads the page from GitHub Pages.
 on:
   push:
-    branches: [main, claude/upbeat-brown-w35vet]
+    branches: [main]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  pull_request: # not every branch push, so a merge only waits for one Mac
     paths: ["ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
   schedule:
     - cron: "23 9 1 * *" # TestFlight builds expire after 90 days, so make a fresh one monthly
 
 permissions: { contents: read }
-concurrency: { group: "ios-${{ github.ref }}", cancel-in-progress: true }
+concurrency: { group: "ios-${{ github.ref }}", cancel-in-progress: "${{ github.event_name == 'pull_request' }}" } # never stop an upload halfway
 
 jobs:
   app: # one job, so there's one wait for a Mac
     runs-on: macos-26
     timeout-minutes: 60
-    env:
+    outputs: &outputs { started: "${{ steps.started.outputs.yes }}" }
+    env: &env
       KEY: ${{ secrets.APP_STORE_KEY }} # the .p8 file's text
       KEY_ID: ${{ secrets.APP_STORE_KEY_ID }}
       ISSUER: ${{ secrets.APP_STORE_ISSUER_ID }}
       TEAM: ${{ secrets.APPLE_TEAM_ID }}
-    steps:
+    steps: &steps
+      - id: started
+        run: echo "yes=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
       - run: brew install xcodegen && cd ios && xcodegen
       - name: Test on a simulator
@@ -95,3 +100,30 @@ jobs:
           xcodebuild -exportArchive -archivePath PPL.xcarchive -exportPath ipa -exportOptionsPlist export.plist \
             -allowProvisioningUpdates -authenticationKeyPath "$P8" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER"
           xcrun altool --upload-app --type ios --file ipa/PPL.ipa --apiKey "$KEY_ID" --apiIssuer "$ISSUER"
+
+  # GitHub drops a job that no Mac picks up within 15 minutes. These get back in
+  # line, but only then: once a Mac has started, a failure is final.
+  app2:
+    runs-on: macos-26
+    timeout-minutes: 60
+    outputs: *outputs
+    env: *env
+    steps: *steps
+    needs: app
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "skipped"]'), needs.app.result) && needs.app.outputs.started != 'true' }}
+  app3:
+    runs-on: macos-26
+    timeout-minutes: 60
+    outputs: *outputs
+    env: *env
+    steps: *steps
+    needs: app2
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "skipped"]'), needs.app2.result) && needs.app2.outputs.started != 'true' }}
+  app4:
+    runs-on: macos-26
+    timeout-minutes: 60
+    outputs: *outputs
+    env: *env
+    steps: *steps
+    needs: app3
+    if: ${{ !cancelled() && !contains(fromJSON('["success", "skipped"]'), needs.app3.result) && needs.app3.outputs.started != 'true' }}
