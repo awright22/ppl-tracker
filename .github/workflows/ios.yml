@@ -3,14 +3,16 @@ name: iPhone app
 # this: the app loads the page from GitHub Pages.
 on:
   push:
-    branches: [main, claude/upbeat-brown-w35vet]
+    branches: [main]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  pull_request: # not every branch push, so a merge only waits for one Mac
     paths: ["ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
   schedule:
     - cron: "23 9 1 * *" # TestFlight builds expire after 90 days, so make a fresh one monthly
 
 permissions: { contents: read }
-concurrency: { group: "ios-${{ github.ref }}", cancel-in-progress: true }
+concurrency: { group: "ios-${{ github.ref }}", cancel-in-progress: "${{ github.event_name == 'pull_request' }}" } # never stop an upload halfway
 
 jobs:
   app: # one job, so there's one wait for a Mac
