@@ -79,9 +79,19 @@ final class PPLUITests: XCTestCase {
         shot("5 health permission")
         all.tap()
         app.buttons["Allow"].firstMatch.tap()
+        // "Added to Apple Health" shows for 3 seconds, which a slow simulator can
+        // miss. So have PPL look in Health itself: its card goes away only if the
+        // workout is there.
         let added = web.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Added to Apple Health'")).firstMatch
-        let ok = added.waitForExistence(timeout: 30)
+        print("Test Case saw the message: \(added.waitForExistence(timeout: 30))")
         shot("6 finished")
-        XCTAssertTrue(ok, "saved to Health")
+        let card = web.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Any workouts missing'")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "offers to check Health")
+        card.tap()
+        let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: card)
+        let found = XCTWaiter.wait(for: [gone], timeout: 60) == .completed
+        shot("7 checked Health")
+        XCTAssertTrue(found, "Health has the workout")
+        XCTAssertFalse(web.staticTexts.matching(NSPredicate(format: "label CONTAINS 'not in Apple Health'")).firstMatch.exists, "and PPL says so")
     }
 }
