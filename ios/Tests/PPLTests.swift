@@ -33,6 +33,38 @@ final class PPLTests: XCTestCase {
         XCTAssertEqual(garbage?.contains("bad request"), true, garbage ?? "nil")
     }
 
+    /// The page starts the chime by itself when a rest ends, with no tap: see
+    /// playChime in ppl-workout-tracker.jsx. The page here reports in its title,
+    /// because running JavaScript from Swift would count as a tap.
+    func testChimeNeedsNoTap() async throws {
+        let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows.first }.first)
+        func startsAlone(_ change: (WKWebViewConfiguration) -> Void) async throws -> String {
+            let config = Page().webView.configuration
+            config.limitsNavigationsToAppBoundDomains = false
+            change(config)
+            let web = WKWebView(frame: window.bounds, configuration: config)
+            window.addSubview(web)
+            defer { web.removeFromSuperview() }
+            web.loadHTMLString("""
+            <script>
+              const c = new AudioContext()
+              setTimeout(() => { document.title ||= "stuck " + c.state }, 10000)
+              c.resume().then(() => { document.title ||= c.state }, (e) => { document.title ||= "error " + e })
+            </script>
+            """, baseURL: nil)
+            for _ in 0..<60 {
+                try await Task.sleep(for: .seconds(1))
+                if let title = web.title, !title.isEmpty { return title }
+            }
+            return "no answer"
+        }
+        let app = try await startsAlone { _ in }
+        XCTAssertEqual(app, "running", "as the app is set up")
+        let strict = try await startsAlone { $0.mediaTypesRequiringUserActionForPlayback = .all }
+        XCTAssertNotEqual(strict, "running", "otherwise this test proves nothing")
+        print("Test Case chime: app \(app), strict \(strict)")
+    }
+
     func testSameWorkout() {
         let nine = Date(timeIntervalSince1970: 1_000_000)
         func span(_ from: Double, _ minutes: Double) -> DateInterval { .init(start: nine + from * 60, duration: minutes * 60) }

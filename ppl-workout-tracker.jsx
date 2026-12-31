@@ -1898,9 +1898,9 @@ export default function App() {
   // Audio is let go of when you leave the app. Back mid-rest, any tap turns it on
   // again; without one, the alert below rings instead of the chime.
   useEffect(() => {
-    if (!resting || !soundOn || native()) return undefined;
+    if (!resting || !soundOn) return undefined;
     const onVis = () => { if (document.visibilityState !== "visible" && onIPhone()) releaseAudio(audioRef); };
-    const onTap = () => ensureAudio(audioRef);
+    const onTap = () => { if (!native()) ensureAudio(audioRef); };
     document.addEventListener("visibilitychange", onVis);
     document.addEventListener("touchend", onTap);
     return () => {
@@ -1949,7 +1949,7 @@ export default function App() {
   const onSetLogged = useCallback((timer) => {
     if (soundOn && !native()) ensureAudio(audioRef);
     setRests((list) => startRest(list, timer, draftRef.current ? draftRef.current.exercises : []));
-  }, []);
+  }, [soundOn]);
   const adjustRest = useCallback((id, d) => setRests((list) => list.map((r) => (r.id === id ? { ...r, until: Math.max(Date.now(), r.until + d * 1000) } : r))), []);
   const endRest = useCallback((id) => setRests((list) => list.filter((r) => r.id !== id)), []);
 
