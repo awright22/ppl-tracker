@@ -1881,8 +1881,9 @@ export default function App() {
   const audioRef = useRef(null);
 
   const resting = rests.length > 0;
+  const soundOn = !config || !config.ui || config.ui.sound !== false;
   useEffect(() => {
-    if (!resting) { releaseAudio(audioRef); return undefined; } // the next logged set turns it back on
+    if (!resting) { releaseAudio(audioRef); return undefined; }
     const t = setInterval(() => restTick((n) => n + 1), 500);
     return () => clearInterval(t);
   }, [resting]);
@@ -1890,9 +1891,23 @@ export default function App() {
     const next = settleRests(rests);
     if (next === rests) return;
     setRests(next);
-    const justDone = next.some((r) => r.doneAt && !rests.some((o) => o.id === r.id && o.doneAt));
-    if (justDone && (!config || !config.ui || config.ui.sound !== false)) playChime(audioRef.current);
+    // Not for one that ended while you were in another app: its alert already rang.
+    const justDone = next.some((r) => r.doneAt && r.doneAt - r.until < 3000 && !rests.some((o) => o.id === r.id && o.doneAt));
+    if (justDone && soundOn) playChime(audioRef);
   }, [rests, tick]);
+  // Audio is let go of when you leave the app. Back mid-rest, any tap turns it on
+  // again; without one, the alert below rings instead of the chime.
+  useEffect(() => {
+    if (!resting || !soundOn || native()) return undefined;
+    const onVis = () => { if (document.visibilityState !== "visible" && onIPhone()) releaseAudio(audioRef); };
+    const onTap = () => ensureAudio(audioRef);
+    document.addEventListener("visibilitychange", onVis);
+    document.addEventListener("touchend", onTap);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      document.removeEventListener("touchend", onTap);
+    };
+  }, [resting, soundOn]);
   // Alerts for when the phone is locked: by the iPhone app, or by web push once set up.
   const alertsSent = useRef("[]");
   useEffect(() => {
@@ -1900,7 +1915,7 @@ export default function App() {
       const app = native();
       if (!app && (typeof window === "undefined" || !window.__pplPush)) return;
       // The app stays quiet by itself while it's on screen, so nothing is called off.
-      const alerts = restAlerts(rests, !app && document.visibilityState === "visible");
+      const alerts = restAlerts(rests, !app && document.visibilityState === "visible" && (!soundOn || (!!audioRef.current && audioRef.current.state === "running")));
       const key = JSON.stringify(alerts);
       if (key === alertsSent.current) return;
       alertsSent.current = key;
@@ -1932,7 +1947,7 @@ export default function App() {
     };
   }, []);
   const onSetLogged = useCallback((timer) => {
-    ensureAudio(audioRef);
+    if (soundOn && !native()) ensureAudio(audioRef);
     setRests((list) => startRest(list, timer, draftRef.current ? draftRef.current.exercises : []));
   }, []);
   const adjustRest = useCallback((id, d) => setRests((list) => list.map((r) => (r.id === id ? { ...r, until: Math.max(Date.now(), r.until + d * 1000) } : r))), []);
@@ -3879,28 +3894,33 @@ function buildDraftExercise(ex, sessions, mode, opts = {}) {
 
 /* ---------- rest-timer audio (iOS PWAs have no vibration API — sound + visuals carry feedback) ---------- */
 
+// iOS pauses your music for an app whose audio is on, even when it's silent and
+// you only switched back to it. So it's on just while a rest runs on screen.
 function ensureAudio(ref) {
   try {
-    // Without this iOS treats the chime like a song and pauses your music.
-    if (navigator.audioSession) navigator.audioSession.type = "ambient";
+    if (navigator.audioSession) navigator.audioSession.type = "ambient"; // play over music
     if (!ref.current) {
       const AC = window.AudioContext || window.webkitAudioContext;
-      if (AC) ref.current = new AC(); // created inside a tap gesture so iOS lets it play later
+      if (AC) ref.current = new AC(); // a browser only lets it play if this starts from a tap
     }
-    // "suspended" by us, or "interrupted" by iOS (a call, another app)
-    if (ref.current && ref.current.state !== "running") ref.current.resume().catch(() => {});
+    // "suspended" until it starts, or "interrupted" by iOS (a call, another app)
+    if (ref.current && ref.current.state !== "running") return ref.current.resume().catch(() => {});
   } catch (e) { /* no audio available */ }
+  return Promise.resolve();
 }
 
-// Let go of the phone's audio. Left on, iOS takes it back each time the app opens.
 function releaseAudio(ref) {
-  try {
-    if (ref.current && ref.current.state !== "suspended") ref.current.suspend().catch(() => {});
-  } catch (e) { /* ignore */ }
+  const ctx = ref.current;
+  ref.current = null;
+  try { if (ctx) ctx.close().catch(() => {}); } catch (e) { /* ignore */ }
 }
 
-function playChime(ctx) {
-  if (!ctx) return;
+async function playChime(ref) {
+  const app = native(); // the app may start audio without a tap, so it does so only for the chime
+  const asked = Date.now();
+  if (app) await ensureAudio(ref);
+  const ctx = ref.current;
+  if (!ctx || ctx.state !== "running" || Date.now() - asked > 2000) return;
   try {
     [0, 0.22].forEach((t0) => {
       const o = ctx.createOscillator();
@@ -3915,6 +3935,7 @@ function playChime(ctx) {
       o.start(t);
       o.stop(t + 0.2);
     });
+    if (app) setTimeout(() => { if (ref.current === ctx) releaseAudio(ref); }, 1000);
   } catch (e) { /* ignore */ }
 }
 
