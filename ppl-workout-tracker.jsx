@@ -1882,7 +1882,7 @@ export default function App() {
 
   const resting = rests.length > 0;
   useEffect(() => {
-    if (!resting) return undefined;
+    if (!resting) { releaseAudio(audioRef); return undefined; } // the next logged set turns it back on
     const t = setInterval(() => restTick((n) => n + 1), 500);
     return () => clearInterval(t);
   }, [resting]);
@@ -3881,12 +3881,22 @@ function buildDraftExercise(ex, sessions, mode, opts = {}) {
 
 function ensureAudio(ref) {
   try {
+    // Without this iOS treats the chime like a song and pauses your music.
+    if (navigator.audioSession) navigator.audioSession.type = "ambient";
     if (!ref.current) {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (AC) ref.current = new AC(); // created inside a tap gesture so iOS lets it play later
     }
-    if (ref.current && ref.current.state === "suspended") ref.current.resume();
+    // "suspended" by us, or "interrupted" by iOS (a call, another app)
+    if (ref.current && ref.current.state !== "running") ref.current.resume().catch(() => {});
   } catch (e) { /* no audio available */ }
+}
+
+// Let go of the phone's audio. Left on, iOS takes it back each time the app opens.
+function releaseAudio(ref) {
+  try {
+    if (ref.current && ref.current.state !== "suspended") ref.current.suspend().catch(() => {});
+  } catch (e) { /* ignore */ }
 }
 
 function playChime(ctx) {
